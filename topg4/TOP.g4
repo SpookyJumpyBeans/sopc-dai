@@ -47,6 +47,7 @@ nameDeclaration : IDENTIFIER ;
 expr : expr '(' (expr (',' expr)*)? ')' 	#funAppExpr
      | expr '[' expr ']'			#indexExpr
      | expr '[' expr? ':' expr? ']'		#sliceExpr
+     | '#' expr					#lengthExpr
      | '*' expr 				#deRefExpr
      | SUB NUMBER				#negNumber
      | '&' expr					#refExpr
