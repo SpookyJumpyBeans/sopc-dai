@@ -99,6 +99,7 @@ expr : expr '(' (expr (',' expr)*)? ')' 	#funAppExpr
 statement : blockStmt
     | assignStmt
     | whileStmt
+    | forStmt
     | ifStmt
     | outputStmt
     | errorStmt
@@ -110,6 +111,26 @@ assignStmt : expr '=' expr ';' ;
 blockStmt : '{' (statement*) '}' ;
 
 whileStmt : KWHILE '(' expr ')' statement ;
+
+// SOP iteration.  Ranges are deliberately NOT expressions: '..' appears only
+// here, which is what makes `x = 1 .. 5;` a parse error while
+// `for (i : 1 .. 5)` is legal.  Writing the range as a `rangeExpr` alternative
+// of `expr` would have made both legal, and the catalog requires the former to
+// be rejected.
+//
+// The two forms are separate labelled alternatives rather than one rule with an
+// optional range tail, so that iterating a range and iterating a sequence yield
+// distinguishable parse structures for Deliverables 2-4.
+//
+// `(KBY expr)?` is optional and NOT repeated, which is what rejects
+// `for (i : 1 .. 5 by 2 by 3)`.
+//
+// forEachStmt accepts any expr as its subject, including `&s`, because whether
+// the subject denotes a sequence is a typing question and this deliverable does
+// not type-check.
+forStmt : KFOR '(' nameDeclaration ':' expr KRANGE expr (KBY expr)? ')' statement	#forRangeStmt
+        | KFOR '(' nameDeclaration ':' expr ')' statement				#forEachStmt
+;
 
 ifStmt : KIF '(' expr ')' statement (KELSE statement)? ;
 
