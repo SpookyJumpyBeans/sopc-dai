@@ -54,6 +54,7 @@ expr : expr '(' (expr (',' expr)*)? ')' 	#funAppExpr
      | expr op=(EQ | NE) expr 			#equalityExpr
      | CONID '(' expr (',' expr)* ')'		#sumCtorExprWithArgs
      | CONID					#sumCtorExprNoArgs
+     | '[' (expr (',' expr)*)? ']'		#seqExpr
      | IDENTIFIER				#varExpr
      | NUMBER					#numExpr
      | KINPUT					#inputExpr
