@@ -113,6 +113,19 @@ GT  : '>' ;
 EQ  : '==' ;
 NE  : '!=' ;
 
+// SOP operator tokens.
+//
+// KRANGE must be declared before NUMBER only for readability; the lexer picks
+// the longest match regardless, so `1..5` lexes as NUMBER '..' NUMBER and needs
+// no surrounding whitespace.  (TOP has no floating-point literals, so '..'
+// can never be part of a number.)
+//
+// FATARROW does not collide with '=' (assignment) or EQ ('=='): all three are
+// distinct strings and maximal munch selects '=>' over '=' unambiguously.  It
+// is a separate token from the existing ARROW ('->'), which case arms use.
+KRANGE   : '..' ;
+FATARROW : '=>' ;
+
 NUMBER : [0-9]+ ;
 
 // TOP keywords
@@ -128,6 +141,17 @@ KERROR  : 'error' ;
 KTYPE   : 'type' ;
 KCASE   : 'case' ;
 KOF     : 'of' ;
+
+// SOP keywords.  Both must precede IDENTIFIER (as all keywords here do) so that
+// `for` and `by` lex as keywords rather than identifiers.
+//
+// This is a deliberate, narrowing change to the lexicon: a TOP program that
+// used `for` or `by` as a variable or function name is no longer a legal SOP
+// program.  No existing TOP test or system program does so, so no regression
+// results; the trade is worth it because the alternative -- a contextual
+// keyword -- would make `for` ambiguous at the start of a statement.
+KFOR    : 'for' ;
+KBY     : 'by' ;
 
 // Excluded keywords: reserved so their use is a clear parse error, not silently
 // treated as an identifier. TOP has no null.
