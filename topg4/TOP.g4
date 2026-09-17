@@ -44,6 +44,31 @@ nameDeclaration : IDENTIFIER ;
 // issues elsewhere in the compiler, e.g.,  introducing an assignable expr
 // weeding pass. 
 //
+// SOP adds sequence indexing, slicing, length, sequence literals and lambdas.
+// Their placement in this rule IS the precedence decision:
+//
+//   indexExpr and sliceExpr are POSTFIX, so they sit beside funAppExpr at the
+//   tightest level.  f(s)[1] is therefore (f(s))[1] and s[0][1] is (s[0])[1],
+//   left-associatively, exactly as chained calls already are.
+//
+//   lengthExpr is a UNARY PREFIX operator, so it sits with '*' and '&', one
+//   level looser than postfix.  #s[0] therefore parses as #(s[0]) and NOT as
+//   (#s)[0].  This introduces no new convention: it is the same relationship
+//   the grammar already gives *p(), which the existing "fun app higher
+//   precedence than deref" parser test pins.
+//
+//   indexExpr and sliceExpr are separate alternatives, not one rule with an
+//   optional ':', because Deliverable 1 requires an index and a slice to yield
+//   DIFFERENT parse structures.  ANTLR4's adaptive prediction separates them by
+//   lookahead: s[0] cannot match sliceExpr (no ':'), and s[0:1] cannot match
+//   indexExpr (']' does not follow the first expr).
+//
+//   seqExpr and lambdaExpr are primaries.  A lambda's body is a full `expr`,
+//   so the body extends as far as it can -- (x) => x + 1 has body x + 1, not
+//   ((x) => x) + 1 -- and lambdas nest to the right: (x) => (y) => x + y.
+//   Requiring at least one nameDeclaration is what rejects () => 5, and making
+//   the body an expr (not a statement) is what rejects (x) => { return x; }.
+//
 expr : expr '(' (expr (',' expr)*)? ')' 	#funAppExpr
      | expr '[' expr ']'			#indexExpr
      | expr '[' expr? ':' expr? ']'		#sliceExpr
