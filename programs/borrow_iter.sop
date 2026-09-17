@@ -1,0 +1,16 @@
+// Requirement coverage: R4.5, R4.6
+//
+// Borrowed-sequence iteration.  `&s` is TOP's existing borrow expression and
+// needs no special production in the loop header; the parser accepts it here
+// without knowing whether s is a sequence or whether the borrow is legal.
+// Both of those are Deliverable 3's concerns (R0.1).
+main() {
+  var s, e, total;
+  s = [1, 2, 3];
+  total = 0;
+  for (e : &s) {
+    total = total + e;
+  }
+  output total;
+  return 0;
+}

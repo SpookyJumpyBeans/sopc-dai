@@ -1,0 +1,22 @@
+// Requirement coverage: R4.2, R4.3
+//
+// A range loop, with and without a step.  The bounds and the step are ordinary
+// expressions, so `by` may be computed rather than literal.
+step() {
+  return 2;
+}
+
+main() {
+  var i, total, lo, hi;
+  lo = 0;
+  hi = 10;
+  total = 0;
+  for (i : lo .. hi) {
+    total = total + i;
+  }
+  for (i : lo .. hi by step()) {
+    total = total + i;
+  }
+  output total;
+  return 0;
+}

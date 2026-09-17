@@ -1,0 +1,14 @@
+// Requirement coverage: R5.1, R3.4, R3.5
+//
+// A lambda value.  `inc` holds a one-parameter lambda; `add` is curried, which
+// works because a lambda body is a full expression and so lambdas nest to the
+// right: (x) => ((y) => x + y).
+main() {
+  var inc, add, addTwo, r;
+  inc = (x) => x + 1;
+  add = (x) => (y) => x + y;
+  addTwo = add(2);
+  r = addTwo(inc(3));
+  output r;
+  return 0;
+}

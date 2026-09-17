@@ -1,0 +1,16 @@
+// Requirement coverage: R1.1, R1.3, R2.1, R2.2, R2.6
+//
+// A sequence literal with indexing.  Builds a nested literal, reads an element
+// with a chained index, and takes a length.  Note that s[1][0] is (s[1])[0]:
+// chained indexing is left associative (R2.2), not a two-dimensional index.
+main() {
+  var s, first, inner, n;
+  s = [10, [20, 30], 40];
+  first = s[0];
+  inner = s[1][0];
+  n = #s;
+  output first;
+  output inner;
+  output n;
+  return 0;
+}

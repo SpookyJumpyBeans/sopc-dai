@@ -1,0 +1,27 @@
+// Requirement coverage: R0.1, R0.2
+//
+// This program parses and is meant to FAIL later semantic analysis.  Every
+// line below is syntactically well formed; none of it is meaningful.  It is
+// the concrete evidence for the deliverable's separation of concerns: the
+// parser's contract is shape, not meaning.
+//
+//   n = 3; n[0]      indexes an integer               -- Deliverable 3 (types)
+//   #f               takes the length of a function   -- Deliverable 3 (types)
+//   for (e : &7)     borrows and iterates a literal   -- Deliverable 3 (types,
+//                                                        ownership)
+//   s[5:1]           slice bounds are reversed        -- not checked at all
+//   (x) => y         body references a free name      -- Deliverable 2 (symbols)
+main() {
+  var n, f, s, e, bad, rev, free;
+  n = 3;
+  bad = n[0];
+  f = (x) => x;
+  rev = #f;
+  s = [1, 2, 3];
+  rev = s[5:1];
+  free = (x) => y;
+  for (e : &7) {
+    bad = e;
+  }
+  return 0;
+}
