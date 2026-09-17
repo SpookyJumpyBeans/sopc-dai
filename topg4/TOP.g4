@@ -58,6 +58,7 @@ expr : expr '(' (expr (',' expr)*)? ')' 	#funAppExpr
      | CONID '(' expr (',' expr)* ')'		#sumCtorExprWithArgs
      | CONID					#sumCtorExprNoArgs
      | '[' (expr (',' expr)*)? ']'		#seqExpr
+     | '(' nameDeclaration (',' nameDeclaration)* ')' FATARROW expr	#lambdaExpr
      | IDENTIFIER				#varExpr
      | NUMBER					#numExpr
      | KINPUT					#inputExpr
