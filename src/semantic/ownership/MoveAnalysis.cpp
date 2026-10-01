@@ -1,12 +1,19 @@
 #include "ASTSumCtorExpr.h"
 #include "MoveAnalysis.h"
+#include "RuleToggles.h"
 #include "../SemanticLogging.h"
 
 #include "ASTAssignStmt.h"
 #include "ASTAllocExpr.h"
 #include "ASTBorrowExpr.h"
 #include "ASTBlockStmt.h"
+#include "ASTCaseArm.h"
 #include "ASTCaseStmt.h"
+#include "ASTCtorPattern.h"
+#include "ASTSumTypeDecl.h"
+#include "ASTSumVariant.h"
+#include "ASTWildcardPattern.h"
+#include "ASTDeRefExpr.h"
 #include "ASTErrorStmt.h"
 #include "ASTFunction.h"
 #include "ASTFunAppExpr.h"
@@ -18,6 +25,8 @@
 #include "ASTWhileStmt.h"
 #include "SemanticError.h"
 
+#include <algorithm>
+#include <optional>
 #include <set>
 #include <sstream>
 
@@ -30,8 +39,7 @@ std::vector<MoveAnalysis::MoveTraceEvent> MoveAnalysis::lastTrace;
 MoveAnalysis::MoveAnalysis(ASTProgram *ast, SymbolTable *sym,
                            OwnershipClassifier *oc,
                            FunctionEffectSummaries *effects)
-  : program(ast), sym(sym), classifier(oc), functionEffects(effects),
-    currentFuncDecl(nullptr) {
+  : sym(sym), classifier(oc), functionEffects(effects) {
   SEMANTIC_LOG(1, "move-analysis") << "start";
   for (auto *f : ast->getFunctions()) {
     analyzeFunction(f);
@@ -51,15 +59,10 @@ const std::vector<MoveAnalysis::MoveTraceEvent> &MoveAnalysis::getLastTrace() {
 
 void MoveAnalysis::analyzeFunction(ASTFunction *f) {
   currentFuncDecl = f->getDecl();
-  currentFormals.clear();
-  for (auto *param : f->getFormals()) {
-    currentFormals.insert(param);
-  }
 
   // Initial state: Own locals start uninitialized (no entry in the map). An
   // owned formal is owned by the callee (the caller moved it in by value), so
-  // it starts Owned -- exactly as the destruction pass models it -- and is
-  // therefore subject to the same double-move and join-agreement checks.
+  // it starts Owned and is subject to the same checks as a local.
   StateMap state;
   for (auto *param : f->getFormals()) {
     if (classifier->classify(param) == OwnershipClass::Own) {
@@ -71,6 +74,18 @@ void MoveAnalysis::analyzeFunction(ASTFunction *f) {
   for (auto *stmt : f->getStmts()) {
     state = analyzeStmt(stmt, std::move(state));
   }
+
+  // Whatever is still Owned at the exit is destroyed there, in name order.
+  std::vector<ASTDeclNode *> owned;
+  for (auto &[decl, s] : state) {
+    if (s == OwnershipState::Owned) {
+      owned.push_back(decl);
+    }
+  }
+  std::sort(owned.begin(), owned.end(), [](ASTDeclNode *a, ASTDeclNode *b) {
+    return a->getName() < b->getName();
+  });
+  plan.atExit.push_back({f, std::move(owned)});
 }
 
 // ---------------------------------------------------------------------------
@@ -78,6 +93,8 @@ void MoveAnalysis::analyzeFunction(ASTFunction *f) {
 // ---------------------------------------------------------------------------
 
 MoveAnalysis::StateMap MoveAnalysis::analyzeStmt(ASTStmt *stmt, StateMap state) {
+  movedInStmt.clear();
+
   // Assignment
   if (auto *assign = dynamic_cast<ASTAssignStmt *>(stmt)) {
     return analyzeAssign(assign, std::move(state));
@@ -91,69 +108,57 @@ MoveAnalysis::StateMap MoveAnalysis::analyzeStmt(ASTStmt *stmt, StateMap state) 
     return state;
   }
 
-  // If statement
+  // If statement: both branches start from the state after the condition and
+  // must agree, at the join, on which Own variables are Owned.
   if (auto *ifStmt = dynamic_cast<ASTIfStmt *>(stmt)) {
-    checkExprForMoved(ifStmt->getCondition(), state);
-    consumeCallArgMoves(ifStmt->getCondition(), state);
+    evalExpr(ifStmt->getCondition(), state);
     auto thenState = analyzeStmt(ifStmt->getThen(), state);
     StateMap elseState =
         (ifStmt->getElse() != nullptr)
             ? analyzeStmt(ifStmt->getElse(), state)
             : state; // implicit else: state unchanged
-    assertJoinAgrees(state, thenState, elseState);
-    return thenState; // both agree, so either is fine
+    return joinStates({thenState, elseState});
   }
 
-  // While loop: body may not change any Own variable's state
+  // While loop: the condition runs once more than the body, so neither may
+  // change any Own variable's state.
   if (auto *whileStmt = dynamic_cast<ASTWhileStmt *>(stmt)) {
-    checkExprForMoved(whileStmt->getCondition(), state);
-    consumeCallArgMoves(whileStmt->getCondition(), state);
+    StateMap condState = state;
+    evalExpr(whileStmt->getCondition(), condState);
+    if (condState != state) {
+      std::ostringstream oss;
+      oss << "move in while-loop condition on line " << whileStmt->getLine();
+      RuleToggles::reject("loop-condition", oss.str());
+    }
     auto bodyState = analyzeStmt(whileStmt->getBody(), state);
-    // Collect all keys in bodyState that differ from preState
-    for (auto &[decl, s] : bodyState) {
-      auto it = state.find(decl);
-      OwnershipState pre =
-          (it != state.end()) ? it->second : OwnershipState::Moved;
-      if (s != pre) {
-        std::ostringstream oss;
-        oss << "move inside while-loop body on line "
-            << whileStmt->getLine();
-        throw SemanticError(oss.str());
-      }
-    }
+    assertLoopInvariant(state, bodyState, whileStmt->getLine());
     return state;
   }
 
-  // Return: check expression, mark directly-returned Own variables as Moved
+  // Return: evaluate the expression; a directly returned Own variable moves.
   if (auto *retStmt = dynamic_cast<ASTReturnStmt *>(stmt)) {
-    checkExprForMoved(retStmt->getArg(), state);
-    consumeCallArgMoves(retStmt->getArg(), state);
     auto *retVar = dynamic_cast<ASTVariableExpr *>(retStmt->getArg());
-    if (retVar) {
-      ASTDeclNode *decl = resolveVar(retVar->getName());
-      if (decl && classifier->classify(decl) == OwnershipClass::Own) {
-        state[decl] = OwnershipState::Moved;
-      }
+    ASTDeclNode *decl = retVar ? resolveVar(retVar->getName()) : nullptr;
+    if (decl && classifier->classify(decl) == OwnershipClass::Own) {
+      consumeVar(retVar, decl, state, "ownership moved by return", "return");
+    } else {
+      evalExpr(retStmt->getArg(), state);
     }
     return state;
   }
 
-  // Output / Error: check expression, no ownership state change
+  // Output / Error: evaluate, no ownership state change of their own
   if (auto *outputStmt = dynamic_cast<ASTOutputStmt *>(stmt)) {
-    checkExprForMoved(outputStmt->getArg(), state);
-    consumeCallArgMoves(outputStmt->getArg(), state);
+    evalExpr(outputStmt->getArg(), state);
     return state;
   }
   if (auto *errorStmt = dynamic_cast<ASTErrorStmt *>(stmt)) {
-    checkExprForMoved(errorStmt->getArg(), state);
-    consumeCallArgMoves(errorStmt->getArg(), state);
+    evalExpr(errorStmt->getArg(), state);
     return state;
   }
 
   // Case statement: pattern-match on sum type
   if (auto *caseStmt = dynamic_cast<ASTCaseStmt *>(stmt)) {
-    checkExprForMoved(caseStmt->getCaseExpr(), state);
-    consumeCallArgMoves(caseStmt->getCaseExpr(), state);
     // Matching an owned by-value scrutinee consumes it: its payloads are moved
     // out into the arm bindings and its box is freed by the match. A borrowed
     // scrutinee (`case *p`) is not consumed.
@@ -162,23 +167,105 @@ MoveAnalysis::StateMap MoveAnalysis::analyzeStmt(ASTStmt *stmt, StateMap state) 
     ASTDeclNode *scrutDecl =
         scrutVar ? resolveVar(scrutVar->getName()) : nullptr;
     if (scrutDecl && classifier->classify(scrutDecl) == OwnershipClass::Own) {
-      state[scrutDecl] = OwnershipState::Moved;
+      consumeVar(scrutVar, scrutDecl, state, "ownership consumed by case",
+                 "case-scrutinee");
+    } else {
+      evalExpr(caseStmt->getCaseExpr(), state);
+    }
+    bool byValue =
+        dynamic_cast<ASTDeRefExpr *>(caseStmt->getCaseExpr()) == nullptr;
+    if (byValue) {
+      plan.consumingMatches.insert(caseStmt);
+      for (auto *arm : caseStmt->getArms()) {
+        std::vector<ASTDeclNode *> params;
+        if (auto *owner = sym->getConstructorOwner(arm->getTag())) {
+          for (auto *variant : owner->getVariants()) {
+            if (variant->getTag() == arm->getTag()) {
+              params = variant->getParams();
+            }
+          }
+        }
+        auto patterns = arm->getPatterns();
+        for (std::size_t i = 0; i < patterns.size(); ++i) {
+          collectDiscardedPayloads(patterns[i],
+                                   i < params.size() ? params[i] : nullptr);
+        }
+      }
     }
     std::vector<StateMap> armStates;
     for (auto *arm : caseStmt->getArms()) {
-      armStates.push_back(analyzeStmt(arm->getBody(), state));
+      armStates.push_back(analyzeArm(arm, byValue, state));
     }
-    // All arms must agree on Own variable states
-    if (!armStates.empty()) {
-      for (std::size_t i = 1; i < armStates.size(); ++i) {
-        assertJoinAgrees(state, armStates[0], armStates[i]);
-      }
-      return armStates[0];
+    if (armStates.empty()) {
+      return state; // LCOV_EXCL_LINE -- the parser requires at least one arm
     }
-    return state;
+    return joinStates(armStates);
   }
 
   // Unknown statement type: no ownership state change.
+  return state;
+}
+
+// ---------------------------------------------------------------------------
+// Case arms: owned binders of a by-value match are arm-scoped owners
+// ---------------------------------------------------------------------------
+
+std::vector<ASTDeclNode *>
+MoveAnalysis::ownedBinders(ASTCaseArm *arm, bool byValue) const {
+  std::vector<ASTDeclNode *> binders;
+  if (!byValue) {
+    return binders; // `case *p` binders are aliases, owned by the scrutinee
+  }
+  for (auto *binding : arm->getBindings()) {
+    if (classifier->classify(binding) == OwnershipClass::Own) {
+      binders.push_back(binding);
+    }
+  }
+  return binders;
+}
+
+MoveAnalysis::StateMap MoveAnalysis::analyzeArm(ASTCaseArm *arm, bool byValue,
+                                                StateMap state) {
+  // Uses of a binder resolve by name to the function's declaration of that
+  // name, so the binder's state is kept under that declaration for the arm and
+  // the previous entry (an enclosing binder or local of the same name) is
+  // restored when the arm ends.
+  std::vector<std::pair<ASTDeclNode *, std::optional<OwnershipState>>> saved;
+  auto binders = ownedBinders(arm, byValue);
+  for (auto *binder : binders) {
+    ASTDeclNode *key = resolveVar(binder->getName());
+    if (key == nullptr) {
+      key = binder; // LCOV_EXCL_LINE -- every binding is registered by name
+    }
+    auto it = state.find(key);
+    saved.push_back({key, it != state.end()
+                              ? std::optional<OwnershipState>(it->second)
+                              : std::nullopt});
+    state[key] = OwnershipState::Owned;
+    trace.push_back({"own", binder->getName(), arm->getLine(),
+                     "ownership received from the matched payload"});
+  }
+  state = analyzeStmt(arm->getBody(), std::move(state));
+  // A binder goes out of scope at the end of its arm: if it is still Owned it
+  // is destroyed there, and it takes no part in the join. The destroy names
+  // the arm's own binding, whose storage and type code generation has in scope.
+  std::vector<ASTDeclNode *> owned;
+  for (std::size_t i = 0; i < binders.size(); ++i) {
+    auto it = state.find(saved[i].first);
+    if (it != state.end() && it->second == OwnershipState::Owned) {
+      owned.push_back(binders[i]);
+    }
+  }
+  if (!owned.empty()) {
+    plan.atArmEnd.push_back({arm, std::move(owned)});
+  }
+  for (auto &[key, previous] : saved) {
+    if (previous.has_value()) {
+      state[key] = *previous;
+    } else {
+      state.erase(key);
+    }
+  }
   return state;
 }
 
@@ -191,22 +278,29 @@ MoveAnalysis::StateMap MoveAnalysis::analyzeAssign(ASTAssignStmt *stmt,
   ASTExpr *lhs = stmt->getLHS();
   ASTExpr *rhs = stmt->getRHS();
 
-  // Determine if the RHS is a direct Own variable reference (a move).
+  // Code generation evaluates a `*e = v` target before the right-hand side,
+  // so its operand is a use that comes first: a moved owning pointer cannot
+  // be written through, and a move in the target is seen by the right side.
+  auto *lhsDeref = dynamic_cast<ASTDeRefExpr *>(lhs);
+  if (lhsDeref != nullptr) {
+    evalExpr(lhsDeref->getPtr(), state);
+    noteUnboundReference(lhsDeref);
+  }
+
   auto *rhsVar = dynamic_cast<ASTVariableExpr *>(rhs);
   ASTDeclNode *rhsDecl = rhsVar ? resolveVar(rhsVar->getName()) : nullptr;
   bool rhsIsOwn =
       rhsDecl && classifier->classify(rhsDecl) == OwnershipClass::Own;
 
   if (rhsIsOwn) {
-    // Check for double-move before checkExprForMoved to emit the right message.
+    // A direct Own variable on the right is a move.
     auto rhsIt = state.find(rhsDecl);
     if (rhsIt != state.end() && rhsIt->second == OwnershipState::Moved) {
       std::ostringstream oss;
       oss << "variable '" << rhsVar->getName()
           << "' moved more than once on line " << stmt->getLine();
-      throw SemanticError(oss.str());
+      RuleToggles::reject("use-after-move", oss.str());
     }
-    // Transfer ownership: mark rhs as Moved.
     state[rhsDecl] = OwnershipState::Moved;
     trace.push_back({"move", rhsVar->getName(), stmt->getLine(),
                      "ownership moved from RHS variable"});
@@ -214,14 +308,15 @@ MoveAnalysis::StateMap MoveAnalysis::analyzeAssign(ASTAssignStmt *stmt,
       << "line=" << stmt->getLine() << " event=move variable="
       << rhsVar->getName() << " reason=rhs-variable";
   } else {
-    // Non-move assignment: check full RHS expression for any use-after-move.
-    checkExprForMoved(rhs, state);
-    consumeCallArgMoves(rhs, state);
+    evalExpr(rhs, state);
   }
 
   // Determine if the LHS is a direct Own variable reference.
   auto *lhsVar = dynamic_cast<ASTVariableExpr *>(lhs);
-  ASTDeclNode *lhsDecl = lhsVar ? resolveVar(lhsVar->getName()) : nullptr;
+  if (lhsVar == nullptr) {
+    return state; // `*e = v`: the target was evaluated above
+  }
+  ASTDeclNode *lhsDecl = resolveVar(lhsVar->getName());
   bool lhsIsOwn =
       lhsDecl && classifier->classify(lhsDecl) == OwnershipClass::Own;
 
@@ -242,7 +337,7 @@ MoveAnalysis::StateMap MoveAnalysis::analyzeAssign(ASTAssignStmt *stmt,
       oss << "variable '" << lhsVar->getName()
           << "' assigned while still owned on line " << stmt->getLine()
           << " — free or move first";
-      throw SemanticError(oss.str());
+      RuleToggles::reject("assign-over-live", oss.str());
     }
     // LHS becomes Owned.
     state[lhsDecl] = OwnershipState::Owned;
@@ -257,48 +352,59 @@ MoveAnalysis::StateMap MoveAnalysis::analyzeAssign(ASTAssignStmt *stmt,
   return state;
 }
 
-void MoveAnalysis::consumeCallArgMoves(ASTNode *node, StateMap &state) {
+// ---------------------------------------------------------------------------
+// Expressions, in evaluation order
+// ---------------------------------------------------------------------------
+
+void MoveAnalysis::evalExpr(ASTNode *node, StateMap &state) {
   if (node == nullptr) {
     return;
   }
 
+  if (auto *varExpr = dynamic_cast<ASTVariableExpr *>(node)) {
+    checkUse(varExpr, state);
+    return;
+  }
+
   if (auto *call = dynamic_cast<ASTFunAppExpr *>(node)) {
+    evalExpr(call->getFunction(), state);
+
     // Which actuals this call consumes was decided once, from solved types
     // and callee summaries (FunctionEffectSummaries::callEffect).
     const FunctionEffectSummaries::CallEffect *effect =
         functionEffects != nullptr ? functionEffects->callEffect(call) : nullptr;
     auto actuals = call->getActuals();
-    std::size_t n =
-        effect != nullptr ? std::min(actuals.size(), effect->consumes.size()) : 0;
 
-    for (std::size_t i = 0; i < n; ++i) {
-      if (!effect->consumes[i]) {
-        continue;
-      }
-      auto *argVar = dynamic_cast<ASTVariableExpr *>(actuals[i]);
-      if (argVar == nullptr) {
-        continue; // a temporary: the callee owns it, nothing to track here
-      }
-      ASTDeclNode *decl = resolveVar(argVar->getName());
-      if (decl == nullptr || classifier->classify(decl) != OwnershipClass::Own) {
-        continue;
-      }
-
-      auto it = state.find(decl);
-      if (it != state.end() && it->second == OwnershipState::Moved) {
-        std::ostringstream oss;
-        oss << "variable '" << argVar->getName()
-            << "' moved more than once on line " << call->getLine();
-        throw SemanticError(oss.str());
-      }
-
-      state[decl] = OwnershipState::Moved;
-      trace.push_back({"move", argVar->getName(), call->getLine(),
-                       "ownership moved via function argument"});
-      SEMANTIC_LOG(2, "move-analysis")
-          << "line=" << call->getLine() << " event=move variable="
-          << argVar->getName() << " reason=function-argument";
+    // A borrow in any actual is live until the call returns, so no actual of
+    // the same call may consume the borrowed owner.
+    std::set<ASTDeclNode *> borrowed;
+    for (auto *actual : actuals) {
+      collectBorrowedOwners(actual, borrowed);
     }
+    heldBorrows.push_back({call, std::move(borrowed)});
+
+    for (std::size_t i = 0; i < actuals.size(); ++i) {
+      bool consumes = effect != nullptr && i < effect->consumes.size() &&
+                      effect->consumes[i];
+      auto *argVar = dynamic_cast<ASTVariableExpr *>(actuals[i]);
+      ASTDeclNode *decl = argVar ? resolveVar(argVar->getName()) : nullptr;
+      if (consumes && decl != nullptr &&
+          classifier->classify(decl) == OwnershipClass::Own) {
+        consumeVar(argVar, decl, state,
+                   "ownership moved via function argument", "function-argument");
+      } else {
+        // A temporary (the callee owns it) or a non-consuming actual.
+        evalExpr(actuals[i], state);
+      }
+    }
+    heldBorrows.pop_back();
+    return;
+  }
+
+  if (auto *deref = dynamic_cast<ASTDeRefExpr *>(node)) {
+    evalExpr(deref->getPtr(), state);
+    noteUnboundReference(deref);
+    return;
   }
 
   // A constructor payload takes ownership of an Own variable: the box owns it
@@ -307,60 +413,119 @@ void MoveAnalysis::consumeCallArgMoves(ASTNode *node, StateMap &state) {
   if (auto *ctor = dynamic_cast<ASTSumCtorExpr *>(node)) {
     for (auto *payload : ctor->getArgs()) {
       auto *payloadVar = dynamic_cast<ASTVariableExpr *>(payload);
-      if (payloadVar == nullptr) {
-        continue;
+      ASTDeclNode *decl =
+          payloadVar ? resolveVar(payloadVar->getName()) : nullptr;
+      if (decl != nullptr && classifier->classify(decl) == OwnershipClass::Own) {
+        consumeVar(payloadVar, decl, state,
+                   "ownership moved into constructor payload",
+                   "constructor-payload");
+      } else {
+        evalExpr(payload, state);
       }
-      ASTDeclNode *decl = resolveVar(payloadVar->getName());
-      if (decl == nullptr ||
-          classifier->classify(decl) != OwnershipClass::Own) {
-        continue;
-      }
-      auto it = state.find(decl);
-      if (it != state.end() && it->second == OwnershipState::Moved) {
-        std::ostringstream oss;
-        oss << "variable '" << payloadVar->getName()
-            << "' moved more than once on line " << payloadVar->getLine();
-        throw SemanticError(oss.str());
-      }
-      state[decl] = OwnershipState::Moved;
-      trace.push_back({"move", payloadVar->getName(), payloadVar->getLine(),
-                       "ownership moved into constructor payload"});
-      SEMANTIC_LOG(2, "move-analysis")
-          << "line=" << payloadVar->getLine() << " event=move variable="
-          << payloadVar->getName() << " reason=constructor-payload";
     }
+    return;
   }
 
   for (auto &child : node->getChildren()) {
-    consumeCallArgMoves(child.get(), state);
+    evalExpr(child.get(), state);
   }
 }
 
-// ---------------------------------------------------------------------------
-// Expression use-after-move checker
-// ---------------------------------------------------------------------------
+void MoveAnalysis::checkUse(ASTVariableExpr *varExpr,
+                            const StateMap &state) const {
+  ASTDeclNode *decl = resolveVar(varExpr->getName());
+  if (decl && classifier->classify(decl) == OwnershipClass::Own) {
+    auto it = state.find(decl);
+    if (it != state.end() && it->second == OwnershipState::Moved) {
+      std::ostringstream oss;
+      oss << "variable '" << varExpr->getName()
+          << "' used after move on line " << varExpr->getLine();
+      RuleToggles::reject("use-after-move", oss.str());
+    }
+  }
+}
 
-void MoveAnalysis::checkExprForMoved(ASTNode *node,
-                                      const StateMap &state) const {
-  if (node == nullptr)
+void MoveAnalysis::consumeVar(ASTVariableExpr *varExpr, ASTDeclNode *decl,
+                              StateMap &state, const char *reason,
+                              const char *logReason) {
+  auto it = state.find(decl);
+  if (it != state.end() && it->second == OwnershipState::Moved) {
+    std::ostringstream oss;
+    oss << "variable '" << varExpr->getName() << "' "
+        << (movedInStmt.count(decl) > 0 ? "moved more than once"
+                                        : "used after move")
+        << " on line " << varExpr->getLine();
+    RuleToggles::reject("use-after-move", oss.str());
+  }
+  for (const auto &[call, owners] : heldBorrows) {
+    if (owners.count(decl) > 0) {
+      std::ostringstream oss;
+      oss << "Ownership error on line " << varExpr->getLine() << ": variable '"
+          << varExpr->getName() << "' is moved while the call " << *call
+          << " borrows it; a borrowed owner must stay alive until the call "
+             "returns";
+      RuleToggles::reject("call-held-borrow", oss.str());
+    }
+  }
+  state[decl] = OwnershipState::Moved;
+  movedInStmt.insert(decl);
+  trace.push_back({"move", varExpr->getName(), varExpr->getLine(), reason});
+  SEMANTIC_LOG(2, "move-analysis")
+      << "line=" << varExpr->getLine() << " event=move variable="
+      << varExpr->getName() << " reason=" << logReason;
+}
+
+void MoveAnalysis::noteUnboundReference(ASTDeRefExpr *deref) {
+  auto *operand = deref->getPtr();
+  if ((dynamic_cast<ASTFunAppExpr *>(operand) != nullptr ||
+       dynamic_cast<ASTAllocExpr *>(operand) != nullptr) &&
+      classifier->classifyValue(operand) == OwnershipClass::Own &&
+      RuleToggles::enabled("free-unbound-reference")) {
+    // The referent of an owning reference is always Copy, so once it is read
+    // or written nothing refers to the allocation.
+    plan.freeAfterUse.insert(deref);
+  }
+}
+
+void MoveAnalysis::collectDiscardedPayloads(ASTPattern *pat,
+                                           ASTDeclNode *payload) {
+  if (dynamic_cast<ASTWildcardPattern *>(pat) != nullptr) {
+    if (payload != nullptr &&
+        classifier->classify(payload) == OwnershipClass::Own) {
+      plan.discardedPayloads.insert(pat);
+    }
     return;
+  }
+  if (auto *ctor = dynamic_cast<ASTCtorPattern *>(pat)) {
+    std::vector<ASTDeclNode *> params;
+    if (auto *owner = sym->getConstructorOwner(ctor->getTag())) {
+      for (auto *variant : owner->getVariants()) {
+        if (variant->getTag() == ctor->getTag()) {
+          params = variant->getParams();
+        }
+      }
+    }
+    auto subs = ctor->getSubPatterns();
+    for (std::size_t i = 0; i < subs.size(); ++i) {
+      collectDiscardedPayloads(subs[i], i < params.size() ? params[i] : nullptr);
+    }
+  }
+}
 
-  auto *varExpr = dynamic_cast<ASTVariableExpr *>(node);
-  if (varExpr) {
-    ASTDeclNode *decl = resolveVar(varExpr->getName());
-    if (decl && classifier->classify(decl) == OwnershipClass::Own) {
-      auto it = state.find(decl);
-      if (it != state.end() && it->second == OwnershipState::Moved) {
-        std::ostringstream oss;
-        oss << "variable '" << varExpr->getName()
-            << "' used after move on line " << varExpr->getLine();
-        throw SemanticError(oss.str());
+void MoveAnalysis::collectBorrowedOwners(ASTNode *node,
+                                         std::set<ASTDeclNode *> &owners) const {
+  if (node == nullptr) {
+    return;
+  }
+  if (auto *borrow = dynamic_cast<ASTBorrowExpr *>(node)) {
+    if (auto *var = dynamic_cast<ASTVariableExpr *>(borrow->getVar())) {
+      if (auto *decl = resolveVar(var->getName())) {
+        owners.insert(decl);
       }
     }
   }
-
   for (auto &child : node->getChildren()) {
-    checkExprForMoved(child.get(), state);
+    collectBorrowedOwners(child.get(), owners);
   }
 }
 
@@ -380,33 +545,83 @@ ASTDeclNode *MoveAnalysis::resolveVar(const std::string &name) const {
 }
 
 // ---------------------------------------------------------------------------
-// Join agreement check
+// Joins and loops
 // ---------------------------------------------------------------------------
 
-void MoveAnalysis::assertJoinAgrees(const StateMap &preState,
-                                     const StateMap &thenState,
-                                     const StateMap &elseState) {
-  // Only check variables that were already tracked before the branch.
-  // Variables first assigned inside a branch (not in preState) need not agree —
-  // they are simply uninitialized on the path that didn't assign them.
-  for (auto &[decl, preOwn] : preState) {
-    auto lookup = [](const StateMap &m, ASTDeclNode *d,
-                     OwnershipState def) -> OwnershipState {
-      auto it = m.find(d);
-      return (it != m.end()) ? it->second : def;
-    };
-
-    OwnershipState thenS = lookup(thenState, decl, preOwn);
-    OwnershipState elseS = lookup(elseState, decl, preOwn);
-
-    if (thenS != elseS) {
+MoveAnalysis::StateMap
+MoveAnalysis::joinStates(const std::vector<StateMap> &branches) {
+  // A variable is Owned after the join only if it is Owned on every branch.
+  // Destruction is decided statically, so it may not be Owned on some
+  // branches and not others. Not Owned (never assigned, or Moved) on every
+  // branch is fine: there is nothing to free either way.
+  std::set<ASTDeclNode *> vars;
+  for (const auto &branch : branches) {
+    for (const auto &[decl, _] : branch) {
+      vars.insert(decl);
+    }
+  }
+  StateMap joined;
+  for (auto *decl : vars) {
+    std::size_t owned = 0;
+    bool moved = false;
+    for (const auto &branch : branches) {
+      auto it = branch.find(decl);
+      if (it == branch.end()) {
+        continue;
+      }
+      if (it->second == OwnershipState::Owned) {
+        ++owned;
+      } else {
+        moved = true;
+      }
+    }
+    if (owned == branches.size()) {
+      joined[decl] = OwnershipState::Owned;
+      continue;
+    }
+    if (owned > 0) {
       std::ostringstream oss;
       oss << "ownership state disagreement at control-flow join for "
-             "an Own variable: one path leaves it "
-          << (thenS == OwnershipState::Owned ? "Owned" : "Moved")
-          << " and the other leaves it "
-          << (elseS == OwnershipState::Owned ? "Owned" : "Moved");
-      throw SemanticError(oss.str());
+             "an Own variable: ";
+      if (moved) {
+        oss << "one path leaves it Moved and the other leaves it Owned";
+      } else {
+        oss << "variable '" << decl->getName()
+            << "' is assigned on one path and not on another; initialize it "
+               "on every path";
+      }
+      RuleToggles::reject("join-agreement", oss.str());
     }
+    if (moved) {
+      joined[decl] = OwnershipState::Moved;
+    }
+  }
+  return joined;
+}
+
+void MoveAnalysis::assertLoopInvariant(const StateMap &preState,
+                                       const StateMap &bodyState, int line) {
+  auto lookup = [](const StateMap &m, ASTDeclNode *d) {
+    auto it = m.find(d);
+    return it != m.end() && it->second == OwnershipState::Owned;
+  };
+  std::set<ASTDeclNode *> vars;
+  for (const auto &[decl, _] : preState) vars.insert(decl);
+  for (const auto &[decl, _] : bodyState) vars.insert(decl);
+  for (auto *decl : vars) {
+    bool before = lookup(preState, decl);
+    bool after = lookup(bodyState, decl);
+    if (before == after) {
+      continue;
+    }
+    std::ostringstream oss;
+    if (before) {
+      oss << "move inside while-loop body on line " << line;
+    } else {
+      oss << "variable '" << decl->getName()
+          << "' is still owned at the end of a while-loop iteration on line "
+          << line << "; move it on or free it within the iteration";
+    }
+    RuleToggles::reject("loop-body-invariant", oss.str());
   }
 }

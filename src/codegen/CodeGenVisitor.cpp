@@ -1,4 +1,7 @@
 #include "CodeGenVisitor.h"
+#include "RuleToggles.h"
+
+#include <cstdint>
 
 #include "AST.h"
 #include "ASTCaseArm.h"
@@ -429,6 +432,54 @@ llvm::Value *CodeGenVisitor::generate(ASTNumberExpr *node) {
                                 node->getValue());
 } // LCOV_EXCL_LINE
 
+/*
+ * Integer division is undefined in LLVM IR when the divisor is zero or when
+ * INT64_MIN is divided by -1, and on common targets it silently produces a
+ * value. TOP defines both as a runtime error: the generated code tests the
+ * operands and calls _top_division_error (which reports the source line and
+ * exits) before an sdiv that could be undefined.
+ */
+llvm::Value *CodeGenVisitor::emitCheckedDivision(llvm::Value *L, llvm::Value *R,
+                                                 int line,
+                                                 CodeGenContext &ctx) {
+  auto *i64Ty = llvm::Type::getInt64Ty(ctx.llvmContext);
+  if (!RuleToggles::enabled("division-check")) {
+    return ctx.irBuilder.CreateSDiv(L, R, "divide");
+  }
+  if (ctx.divisionErrorIntrinsic == nullptr) {
+    auto *FT = llvm::FunctionType::get(llvm::Type::getVoidTy(ctx.llvmContext),
+                                       {i64Ty, i64Ty}, false);
+    ctx.divisionErrorIntrinsic =
+        llvm::Function::Create(FT, llvm::Function::ExternalLinkage,
+                               "_top_division_error", ctx.module.get());
+    ctx.divisionErrorIntrinsic->addFnAttr(llvm::Attribute::NoReturn);
+  }
+
+  auto *isZero = ctx.irBuilder.CreateICmpEQ(
+      R, llvm::ConstantInt::get(i64Ty, 0), "div.zero");
+  auto *isMin = ctx.irBuilder.CreateICmpEQ(
+      L, llvm::ConstantInt::get(i64Ty, INT64_MIN, true), "div.min");
+  auto *isMinusOne = ctx.irBuilder.CreateICmpEQ(
+      R, llvm::ConstantInt::get(i64Ty, -1, true), "div.minusone");
+  auto *isOverflow = ctx.irBuilder.CreateAnd(isMin, isMinusOne, "div.overflow");
+  auto *isBad = ctx.irBuilder.CreateOr(isZero, isOverflow, "div.bad");
+
+  llvm::Function *fn = ctx.irBuilder.GetInsertBlock()->getParent();
+  auto *errorBB = llvm::BasicBlock::Create(ctx.llvmContext, "div.error", fn);
+  auto *okBB = llvm::BasicBlock::Create(ctx.llvmContext, "div.ok", fn);
+  ctx.irBuilder.CreateCondBr(isBad, errorBB, okBB);
+
+  ctx.irBuilder.SetInsertPoint(errorBB);
+  ctx.irBuilder.CreateCall(
+      ctx.divisionErrorIntrinsic,
+      {llvm::ConstantInt::get(i64Ty, line),
+       ctx.irBuilder.CreateZExt(isOverflow, i64Ty, "div.kind")});
+  ctx.irBuilder.CreateUnreachable();
+
+  ctx.irBuilder.SetInsertPoint(okBB);
+  return ctx.irBuilder.CreateSDiv(L, R, "divide");
+}
+
 llvm::Value *CodeGenVisitor::generate(ASTBinaryExpr *node) {
   LOG_S(1) << "Generating code for " << *node;
   auto &ctx = *ctx_;
@@ -447,7 +498,7 @@ llvm::Value *CodeGenVisitor::generate(ASTBinaryExpr *node) {
   case ASTBinaryExpr::BinaryOp::Mul:
     return ctx.irBuilder.CreateMul(L, R, "multiply");
   case ASTBinaryExpr::BinaryOp::Div:
-    return ctx.irBuilder.CreateSDiv(L, R, "divide");
+    return emitCheckedDivision(L, R, node->getLine(), ctx);
   case ASTBinaryExpr::BinaryOp::Gt: {
     auto *cmp = ctx.irBuilder.CreateICmpSGT(L, R, "compare.gt");
     return ctx.irBuilder.CreateIntCast(
@@ -610,11 +661,22 @@ llvm::Value *CodeGenVisitor::generate(ASTDeRefExpr *node) {
 
   if (isLValue) {
     return address;
-  } else {
-    return ctx.irBuilder.CreateLoad(llvm::Type::getInt64Ty(ctx.llvmContext),
-                                    address, "valueAt");
   }
+  auto *value = ctx.irBuilder.CreateLoad(
+      llvm::Type::getInt64Ty(ctx.llvmContext), address, "valueAt");
+
+  // An owning reference produced by a call or an alloc and dereferenced
+  // directly is never bound to a variable, so no destroy statement will free
+  // it. Its referent is always Copy (an owning pointer's payload cannot own),
+  // so once the value is read the reference can be freed here.
+  const auto *plan = semanticAnalysis_->getDestructionPlan();
+  if (plan != nullptr && plan->freeAfterUse.count(node) > 0) {
+    ensureFreeDecl(ctx);
+    ctx.irBuilder.CreateCall(ctx.freeFun, {address});
+  }
+  return value;
 }
+
 
 llvm::Value *CodeGenVisitor::generate(ASTDeclNode *node) {
   throw InternalError("Declarations do not emit code");
@@ -663,7 +725,20 @@ llvm::Value *CodeGenVisitor::generate(ASTAssignStmt *node) {
         "failed to generate bitcode for the rhs of the assignment");
   }
 
-  return ctx.irBuilder.CreateStore(rValue, lValue);
+  auto *store = ctx.irBuilder.CreateStore(rValue, lValue);
+
+  // `*mk() = v`: an owning reference produced by a call or an alloc is never
+  // bound to a variable, so free it once the write is done (see the rvalue
+  // case in generate(ASTDeRefExpr)).
+  const auto *plan = semanticAnalysis_->getDestructionPlan();
+  if (pointerAssign && plan != nullptr) {
+    auto *target = dynamic_cast<ASTDeRefExpr *>(node->getLHS());
+    if (plan->freeAfterUse.count(target) > 0) {
+      ensureFreeDecl(ctx);
+      ctx.irBuilder.CreateCall(ctx.freeFun, {lValue});
+    }
+  }
+  return store;
 } // LCOV_EXCL_LINE
 
 llvm::Value *CodeGenVisitor::generate(ASTBlockStmt *node) {
@@ -989,16 +1064,59 @@ llvm::Value *CodeGenVisitor::generate(ASTDestroyStmt *node) {
 // Pattern matching helper (Phase B4)
 // ---------------------------------------------------------------------------
 
-void CodeGenVisitor::emitPatternMatch(llvm::Value *basePtr, int64_t offset,
-                                       ASTPattern *pat, ASTDeclNode *paramDecl,
-                                       llvm::BasicBlock *failBB,
-                                       llvm::Function *func,
-                                       CodeGenContext &ctx) {
+void CodeGenVisitor::emitPatternTest(llvm::Value *basePtr, int64_t offset,
+                                     ASTPattern *pat, llvm::BasicBlock *failBB,
+                                     llvm::Function *func, CodeGenContext &ctx) {
+  auto *cp = dynamic_cast<ASTCtorPattern *>(pat);
+  if (cp == nullptr) {
+    return; // a variable or wildcard matches anything
+  }
   auto &builder = ctx.irBuilder;
-  auto *i64Ty   = llvm::Type::getInt64Ty(ctx.llvmContext);
-  auto *ptrTy   = llvm::PointerType::get(ctx.llvmContext, 0);
+  auto *i64Ty = llvm::Type::getInt64Ty(ctx.llvmContext);
+  auto *ptrTy = llvm::PointerType::get(ctx.llvmContext, 0);
 
-  // Load the field value at the given offset within basePtr.
+  auto *fieldGEP = builder.CreateInBoundsGEP(
+      i64Ty, basePtr, {llvm::ConstantInt::get(i64Ty, offset)}, "pat.gep");
+  auto *fieldVal = builder.CreateLoad(i64Ty, fieldGEP, "pat.val");
+  auto *innerPtr = builder.CreateIntToPtr(fieldVal, ptrTy, "inner.ptr");
+  auto *innerTag = builder.CreateLoad(i64Ty, innerPtr, "inner.tag");
+
+  // Resolve the inner constructor's tag index.
+  auto *innerOwnerDecl =
+      semanticAnalysis_->getSymbolTable()->getConstructorOwner(cp->getTag());
+  int innerTagIdx = 0;
+  if (innerOwnerDecl) {
+    int idx = 0;
+    for (auto *v : innerOwnerDecl->getVariants()) {
+      if (v->getTag() == cp->getTag()) {
+        innerTagIdx = idx;
+        break;
+      }
+      ++idx;
+    }
+  }
+
+  auto *expected = llvm::ConstantInt::get(i64Ty, innerTagIdx);
+  auto *cond = builder.CreateICmpEQ(innerTag, expected, "ctor.cmp");
+  auto *matchBB = llvm::BasicBlock::Create(ctx.llvmContext, "ctor.ok", func);
+  builder.CreateCondBr(cond, matchBB, failBB);
+  builder.SetInsertPoint(matchBB);
+
+  auto subPats = cp->getSubPatterns();
+  for (std::size_t j = 0; j < subPats.size(); ++j) {
+    emitPatternTest(innerPtr, static_cast<int64_t>(j + 1), subPats[j], failBB,
+                    func, ctx);
+  }
+}
+
+void CodeGenVisitor::emitPatternBind(llvm::Value *basePtr, int64_t offset,
+                                     ASTPattern *pat, ASTDeclNode *paramDecl,
+                                     bool consuming, llvm::Function *func,
+                                     CodeGenContext &ctx) {
+  auto &builder = ctx.irBuilder;
+  auto *i64Ty = llvm::Type::getInt64Ty(ctx.llvmContext);
+  auto *ptrTy = llvm::PointerType::get(ctx.llvmContext, 0);
+
   auto *fieldGEP = builder.CreateInBoundsGEP(
       i64Ty, basePtr, {llvm::ConstantInt::get(i64Ty, offset)}, "pat.gep");
   auto *fieldVal = builder.CreateLoad(i64Ty, fieldGEP, "pat.val");
@@ -1010,61 +1128,40 @@ void CodeGenVisitor::emitPatternMatch(llvm::Value *basePtr, int64_t offset,
     ctx.namedValues[vp->getName()] = alloca;
 
   } else if (dynamic_cast<ASTWildcardPattern *>(pat)) {
-    // Wildcard: the payload is discarded, not moved out. If it is owned, free it
-    // here (the box shell free below does not recurse into it).
-    if (paramDecl) {
+    // Wildcard: the payload is discarded. In a consuming match an owned
+    // payload is destroyed (MoveAnalysis decided which).
+    const auto *plan = semanticAnalysis_->getDestructionPlan();
+    if (paramDecl && plan != nullptr && plan->discardedPayloads.count(pat) > 0) {
       auto typeShared =
           semanticAnalysis_->getTypeResults()->getInferredType(paramDecl);
-      if (typeShared &&
-          OwnershipClassifier::classifyType(typeShared.get()) ==
-              OwnershipClass::Own) {
-        emitDestroyValue(fieldVal, typeShared.get(), ctx);
-      }
+      emitDestroyValue(fieldVal, typeShared.get(), ctx);
     }
 
   } else if (auto *cp = dynamic_cast<ASTCtorPattern *>(pat)) {
-    // Nested constructor pattern: extract inner sum-type pointer, check tag.
     auto *innerPtr = builder.CreateIntToPtr(fieldVal, ptrTy, "inner.ptr");
-    auto *innerTag = builder.CreateLoad(i64Ty, innerPtr, "inner.tag");
-
-    // Resolve the inner constructor's tag index and parameter list.
-    auto *symTab          = semanticAnalysis_->getSymbolTable();
-    auto *innerOwnerDecl  = symTab->getConstructorOwner(cp->getTag());
-    int   innerTagIdx     = 0;
     std::vector<ASTDeclNode *> innerParams;
-    if (innerOwnerDecl) {
-      int idx = 0;
+    if (auto *innerOwnerDecl =
+            semanticAnalysis_->getSymbolTable()->getConstructorOwner(
+                cp->getTag())) {
       for (auto *v : innerOwnerDecl->getVariants()) {
         if (v->getTag() == cp->getTag()) {
-          innerTagIdx  = idx;
-          innerParams  = v->getParams();
+          innerParams = v->getParams();
           break;
         }
-        ++idx;
       }
     }
-
-    // Conditional branch: jump to matchBB if the inner tag matches, failBB if not.
-    auto *expected = llvm::ConstantInt::get(i64Ty, innerTagIdx);
-    auto *cond     = builder.CreateICmpEQ(innerTag, expected, "ctor.cmp");
-    auto *matchBB  = llvm::BasicBlock::Create(ctx.llvmContext, "ctor.ok", func);
-    builder.CreateCondBr(cond, matchBB, failBB);
-    builder.SetInsertPoint(matchBB);
-
-    // Recurse: match sub-patterns against the inner struct's payload slots.
     auto subPats = cp->getSubPatterns();
     for (std::size_t j = 0; j < subPats.size(); ++j) {
-      ASTDeclNode *subDecl =
-          (j < innerParams.size()) ? innerParams[j] : nullptr;
-      emitPatternMatch(innerPtr, static_cast<int64_t>(j + 1), subPats[j],
-                       subDecl, failBB, func, ctx);
+      ASTDeclNode *subDecl = (j < innerParams.size()) ? innerParams[j] : nullptr;
+      emitPatternBind(innerPtr, static_cast<int64_t>(j + 1), subPats[j], subDecl,
+                      consuming, func, ctx);
     }
-
-    // The inner sum is consumed by this nested pattern (its owned sub-payloads
-    // were moved into bindings or freed as wildcards); free its box shell.
-    ensureFreeDecl(ctx);
-    builder.CreateCall(ctx.freeFun, {innerPtr});
-
+    // A consuming match takes the nested sum apart too: its owned payloads
+    // were moved into bindings or destroyed as wildcards; free its box shell.
+    if (consuming) {
+      ensureFreeDecl(ctx);
+      builder.CreateCall(ctx.freeFun, {innerPtr});
+    }
   }
 }
 
@@ -1137,6 +1234,8 @@ llvm::Value *CodeGenVisitor::generate(ASTCaseStmt *node) {
   // Build a variant-name → tag-index map and variant-name → params map.
   auto arms    = node->getArms();
   auto *symTab = semanticAnalysis_->getSymbolTable();
+  const auto *plan = semanticAnalysis_->getDestructionPlan();
+  bool consuming = plan != nullptr && plan->consumingMatches.count(node) > 0;
   auto *ownerDecl = symTab->getConstructorOwner(arms[0]->getTag());
 
   std::map<std::string, int>                    variantIndex;
@@ -1207,13 +1306,29 @@ llvm::Value *CodeGenVisitor::generate(ASTCaseStmt *node) {
         failBB = DefaultBB;
       }
 
-      // Emit pattern bindings for each payload position of this arm.
+      // An arm's bindings shadow any enclosing binding of the same name for
+      // the arm's body; remember those so they can be restored afterwards.
+      std::map<std::string, llvm::AllocaInst *> shadowed;
+      for (auto *b : arm->getBindings()) {
+        auto it = ctx.namedValues.find(b->getName());
+        if (it != ctx.namedValues.end()) {
+          shadowed[b->getName()] = it->second;
+        }
+      }
+
+      // First test every pattern of the arm, with no side effects: a later
+      // pattern can still fail and fall through to the next arm. Only then
+      // bind, and, in a consuming match, free what the arm takes apart.
       auto patterns = arm->getPatterns();
+      for (std::size_t pi = 0; pi < patterns.size(); ++pi) {
+        emitPatternTest(caseExprPtr, static_cast<int64_t>(pi + 1), patterns[pi],
+                        failBB, TheFunction, ctx);
+      }
       for (std::size_t pi = 0; pi < patterns.size(); ++pi) {
         ASTDeclNode *paramDecl =
             (pi < params.size()) ? params[pi] : nullptr;
-        emitPatternMatch(caseExprPtr, static_cast<int64_t>(pi + 1),
-                         patterns[pi], paramDecl, failBB, TheFunction, ctx);
+        emitPatternBind(caseExprPtr, static_cast<int64_t>(pi + 1), patterns[pi],
+                        paramDecl, consuming, TheFunction, ctx);
       }
 
       // Generate the arm body (all pattern tests passed).
@@ -1223,9 +1338,16 @@ llvm::Value *CodeGenVisitor::generate(ASTCaseStmt *node) {
       if (!ctx.irBuilder.GetInsertBlock()->getTerminator())
         ctx.irBuilder.CreateBr(MergeBB);
 
-      // Remove arm's named bindings so they don't bleed into sibling arms.
-      for (auto *b : arm->getBindings())
-        ctx.namedValues.erase(b->getName());
+      // Remove arm's named bindings so they don't bleed into sibling arms,
+      // restoring any enclosing binding they shadowed.
+      for (auto *b : arm->getBindings()) {
+        auto it = shadowed.find(b->getName());
+        if (it != shadowed.end()) {
+          ctx.namedValues[b->getName()] = it->second;
+        } else {
+          ctx.namedValues.erase(b->getName());
+        }
+      }
 
       // If there is a next arm, its failBB is now the new insert point.
       if (ai + 1 < armGroup.size()) {
@@ -1245,11 +1367,10 @@ llvm::Value *CodeGenVisitor::generate(ASTCaseStmt *node) {
   TheFunction->insert(TheFunction->end(), MergeBB);
   ctx.irBuilder.SetInsertPoint(MergeBB);
 
-  // A by-value (non-borrowed) sum scrutinee is consumed by the match: its owned
-  // payloads were moved into the arm bindings (or freed as wildcards), so only
-  // the top box remains — free it here. A borrowed scrutinee (`case *p`) is not
-  // consumed and must not be freed.
-  if (dynamic_cast<ASTDeRefExpr *>(node->getCaseExpr()) == nullptr) {
+  // A consuming (by-value) match: its owned payloads were moved into the arm
+  // bindings or destroyed as wildcards, so only the top box remains — free it
+  // here. A borrowed scrutinee (`case *p`) is not consumed.
+  if (consuming) {
     ensureFreeDecl(ctx);
     auto *boxToFree = ctx.irBuilder.CreateIntToPtr(
         caseExprInt, llvm::PointerType::get(ctx.llvmContext, 0), "case.box");

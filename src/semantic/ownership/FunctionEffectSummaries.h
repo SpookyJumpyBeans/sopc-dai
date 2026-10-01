@@ -36,15 +36,34 @@ public:
    */
   enum class CopyRequirement { None, Referent, Self, Both };
 
+  /*! \brief Why a requirement was recorded; selects the diagnostic. A
+   *  bitmask, since one formal can need Copy for several reasons. */
+  enum RequirementReason : unsigned {
+    MovesOutOfBorrow = 1u << 0,  ///< `*p` taken where p is a borrowed formal
+    OverwritesThroughBorrow = 1u << 1, ///< `*p = v` replaces the referent
+    LendsToMoveOut = 1u << 2,    ///< `&x` handed to a callee that takes `*p`
+    UsedAfterPassedOn = 1u << 3, ///< formal used again after passing it on
+    NotDisposed = 1u << 4,       ///< formal neither returned nor passed on on every path
+  };
+
+  /*! \brief A requirement together with the reasons it was recorded. */
+  struct FormalRequirement {
+    CopyRequirement kind = CopyRequirement::None;
+    unsigned reasons = 0;
+  };
+
   struct Summary {
     std::string functionName;
     std::vector<std::string> formalNames;
     std::vector<FormalMode> formalModes;
     /*! For each formal: on every path through the body the value is passed on
-     *  as an argument of some call (so a callee takes responsibility for it). */
+     *  as an argument of some call. Whether the callee disposes of it in turn
+     *  is a requirement on that callee's formal, inherited through the call. */
     std::vector<bool> formalForwarded;
     /*! For each formal: what its actual must be for the body to be sound. */
     std::vector<CopyRequirement> formalRequirement;
+    /*! For each formal: RequirementReason bits explaining formalRequirement. */
+    std::vector<unsigned> formalRequirementReasons;
     ReturnOrigin returnOrigin = ReturnOrigin::Unknown;
     int returnFormalIndex = -1;
   };
@@ -61,13 +80,20 @@ public:
     std::vector<bool> consumes;
   };
 
-  /*! \param requirements Per-function requirements seeded by AliasCheck;
-   *  may be null. Propagated to callers and checked at every call site. */
+  /*! \brief First phase: per-function summaries (formal modes, return
+   *  origins, passed-on formals) and the requirements the body walk finds
+   *  (a generic formal reused, or not disposed of). Return origins are what
+   *  the position check needs. */
   static std::shared_ptr<FunctionEffectSummaries>
   build(ASTProgram *ast, SymbolTable *sym, TypeInference *types,
-        OwnershipClassifier *classifier, CallGraph *cg,
-        const std::map<ASTDeclNode *, std::vector<CopyRequirement>>
-            *requirements = nullptr);
+        OwnershipClassifier *classifier, CallGraph *cg);
+
+  /*! \brief Second phase: join \p requirements (found by the position check;
+   *  may be null), propagate every requirement to callers, judge it at each
+   *  call site, and compute call effects. Throws SemanticError. */
+  void resolveRequirements(
+      const std::map<ASTDeclNode *, std::vector<FormalRequirement>>
+          *requirements);
 
   const Summary *get(ASTDeclNode *functionDecl) const;
 
@@ -75,6 +101,10 @@ public:
   const CallEffect *callEffect(const ASTFunAppExpr *call) const;
 
 private:
+  struct BuildState;
+  std::shared_ptr<BuildState> buildState;
+  std::vector<Summary *> targetsOf(ASTFunAppExpr *call);
+
   std::map<ASTDeclNode *, Summary> summaries;
   std::map<const ASTFunAppExpr *, CallEffect> callEffects;
 };

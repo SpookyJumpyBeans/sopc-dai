@@ -1,10 +1,7 @@
 #include "SemanticAnalysis.h"
-#include "AliasCheck.h"
 #include "BorrowChecker.h"
-#include "CheckAllocPayload.h"
+#include "OwnershipTypeRules.h"
 #include "CheckAssignable.h"
-#include "CheckBorrowComponents.h"
-#include "CheckBorrowPositions.h"
 #include "CheckCaseCompleteness.h"
 #include "CheckPatternTypes.h"
 #include "CheckSumTypeNames.h"
@@ -17,7 +14,6 @@ std::shared_ptr<SemanticAnalysis> SemanticAnalysis::analyze(ASTProgram *ast) {
   SEMANTIC_LOG(1, "pipeline") << "start";
   auto symTable = SymbolTable::build(ast);
   CheckAssignable::check(ast);
-  CheckBorrowPositions::check(ast);
   BorrowChecker::check(ast);
   CheckSumTypeNames::check(ast);
   CheckCaseCompleteness::check(ast);
@@ -28,27 +24,28 @@ std::shared_ptr<SemanticAnalysis> SemanticAnalysis::analyze(ASTProgram *ast) {
   auto intraproceduralCFGs = IntraproceduralCFGs::build(ast);
   auto callGraph = CallGraph::build(ast, symTable.get());
   auto typeResults = TypeInference::run(ast, callGraph.get(), symTable.get());
-  CheckAllocPayload::check(ast, typeResults.get());
+  OwnershipTypeRules::checkAllocPayloads(ast, typeResults.get());
   auto ownershipClassifier = std::make_shared<OwnershipClassifier>(
       symTable.get(), typeResults.get());
-  auto aliasRequirements = AliasCheck::run(ast, symTable.get(),
-                                           typeResults.get(),
-                                           ownershipClassifier.get());
   auto functionEffectSummaries = FunctionEffectSummaries::build(
       ast, symTable.get(), typeResults.get(), ownershipClassifier.get(),
-      callGraph.get(), &aliasRequirements);
-  BorrowChecker::checkInterprocedural(ast, symTable.get(),
-                                      functionEffectSummaries.get());
-  CheckBorrowComponents::check(ast, symTable.get(), typeResults.get());
-  MoveAnalysis(ast, symTable.get(), ownershipClassifier.get(),
+      callGraph.get());
+  auto positionRequirements = BorrowChecker::checkPositions(
+      ast, symTable.get(), typeResults.get(), ownershipClassifier.get(),
+      functionEffectSummaries.get());
+  functionEffectSummaries->resolveRequirements(&positionRequirements);
+  OwnershipTypeRules::checkBorrowComponents(ast, symTable.get(), typeResults.get());
+  MoveAnalysis moves(ast, symTable.get(), ownershipClassifier.get(),
                functionEffectSummaries.get());
-  DestructionPass::run(ast, symTable.get(), ownershipClassifier.get(),
-                       functionEffectSummaries.get());
+  DestructionPass::run(ast, moves.destructionPlan());
+  auto destructionPlan =
+      std::make_shared<MoveAnalysis::DestructionPlan>(moves.destructionPlan());
   SEMANTIC_LOG(1, "pipeline") << "complete";
   return std::make_shared<SemanticAnalysis>(symTable, intraproceduralCFGs,
                                             typeResults, callGraph,
                                             ownershipClassifier,
-                                            functionEffectSummaries);
+                                            functionEffectSummaries,
+                                            destructionPlan);
 }
 
 SymbolTable *SemanticAnalysis::getSymbolTable() { return symTable.get(); };

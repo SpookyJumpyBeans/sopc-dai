@@ -1,4 +1,6 @@
 #include "FunctionEffectSummaries.h"
+#include "InternalError.h"
+#include "RuleToggles.h"
 #include "../SemanticLogging.h"
 
 #include "ASTAssignStmt.h"
@@ -16,6 +18,7 @@
 #include "ASTVariableExpr.h"
 #include "ASTWhileStmt.h"
 #include "OwnershipClassifier.h"
+#include "OwnershipTypeRules.h"
 #include "ReferenceType.h"
 #include "SemanticError.h"
 #include "SymbolTable.h"
@@ -78,74 +81,6 @@ joinRequirement(FunctionEffectSummaries::CopyRequirement a,
   return R::Both;
 }
 
-bool containsRecursiveFunctionType(TopType *type) {
-  if (type == nullptr) {
-    return false;
-  }
-
-  struct Finder : public TopTypeVisitor {
-    bool found = false;
-    bool insideRecursiveType = false;
-
-    bool visit(TopMu *) override {
-      insideRecursiveType = true;
-      return true;
-    }
-
-    void endVisit(TopMu *) override { insideRecursiveType = false; }
-
-    bool visit(TopFunction *) override {
-      if (insideRecursiveType) {
-        found = true;
-      }
-      return !found;
-    }
-
-    bool visit(TopType *) {
-      return false;
-    }
-  } finder;
-
-  type->accept(&finder);
-  return finder.found;
-}
-
-void rejectUnsupportedRecursiveType(TopType *type, const std::string &context) {
-  if (containsRecursiveFunctionType(type)) {
-    throw SemanticError("recursive types are not yet supported in ownership analysis: " +
-                        context);
-  }
-}
-
-bool containsModeVariable(const TopType *type) {
-  if (type == nullptr) {
-    return false;
-  }
-  if (dynamic_cast<const TopModeVar *>(type) != nullptr) {
-    return true;
-  }
-  if (auto mu = dynamic_cast<const TopMu *>(type)) {
-    return containsModeVariable(mu->getT().get());
-  }
-  for (const auto &child : type->getChildTypes()) {
-    if (containsModeVariable(child.get())) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/* A type still depends on how a call instantiates it when it has a free type
- * variable or an unresolved reference mode. TypeVars::collect ignores the
- * bound variable of a recursive (mu) type, so a concrete recursive sum type
- * does not count. */
-bool containsTypeVariable(TopType *type) {
-  if (type == nullptr) {
-    return false;
-  }
-  return !TypeVars::collect(type).empty() || containsModeVariable(type);
-}
-
 /* Collects every call expression in the program with its enclosing function. */
 struct CallCollector : public ASTVisitor {
   std::vector<std::pair<ASTFunAppExpr *, ASTDeclNode *>> calls;
@@ -179,6 +114,12 @@ struct ForwardRecord {
 struct OriginState {
   std::map<ASTDeclNode *, OriginFact> origins;
   std::set<int> forwarded;
+  /* Formals passed on to a call on *some* path so far, and formals used again
+   * after that. A value passed on by value may have been consumed, so a later
+   * use is sound only if the value is Copy (a Copy requirement on the formal,
+   * judged at each call). */
+  std::set<int> maybeForwarded;
+  std::set<int> reused;
 };
 
 bool sameOrigin(const OriginFact &a, const OriginFact &b) {
@@ -236,23 +177,37 @@ OriginFact originForExpr(ASTExpr *expr, const OriginState &state,
   return unknownOrigin();
 }
 
-/* Record every call under `node` whose actual is (an alias of) a formal: on
- * this path that formal has been passed on. */
+/* Walk `node` in evaluation order. Record every call whose actual is (an
+ * alias of) a formal: on this path that formal has been passed on. Record a
+ * formal as reused when (an alias of) it is used, including under `&`, after
+ * it may have been passed on. */
 void noteForwards(ASTNode *node, OriginState &state,
                   std::vector<ForwardRecord> &log, SymbolTable *sym,
                   ASTDeclNode *functionDecl) {
   if (node == nullptr) {
     return;
   }
+  if (auto *var = dynamic_cast<ASTVariableExpr *>(node)) {
+    auto origin = originForExpr(var, state, sym, functionDecl);
+    if (origin.origin == FunctionEffectSummaries::ReturnOrigin::FromFormal &&
+        state.maybeForwarded.count(origin.formalIndex) > 0) {
+      state.reused.insert(origin.formalIndex);
+    }
+    return;
+  }
   if (auto *call = dynamic_cast<ASTFunAppExpr *>(node)) {
+    noteForwards(call->getFunction(), state, log, sym, functionDecl);
     auto actuals = call->getActuals();
     for (std::size_t k = 0; k < actuals.size(); ++k) {
+      noteForwards(actuals[k], state, log, sym, functionDecl);
       auto origin = originForExpr(actuals[k], state, sym, functionDecl);
       if (origin.origin == FunctionEffectSummaries::ReturnOrigin::FromFormal) {
         state.forwarded.insert(origin.formalIndex);
+        state.maybeForwarded.insert(origin.formalIndex);
         log.push_back({origin.formalIndex, call, k});
       }
     }
+    return;
   }
   for (auto &child : node->getChildren()) {
     noteForwards(child.get(), state, log, sym, functionDecl);
@@ -280,6 +235,12 @@ OriginState joinStates(const OriginState &left, const OriginState &right) {
   std::set_intersection(left.forwarded.begin(), left.forwarded.end(),
                         right.forwarded.begin(), right.forwarded.end(),
                         std::inserter(joined.forwarded, joined.forwarded.end()));
+  // Maybe passed on, and reused, if so along either path.
+  joined.maybeForwarded = left.maybeForwarded;
+  joined.maybeForwarded.insert(right.maybeForwarded.begin(),
+                               right.maybeForwarded.end());
+  joined.reused = left.reused;
+  joined.reused.insert(right.reused.begin(), right.reused.end());
   return joined;
 }
 
@@ -343,7 +304,18 @@ OriginState analyzeStmtOrigins(ASTStmt *stmt, OriginState state,
     noteForwards(whileStmt->getCondition(), state, log, sym, functionDecl);
     auto bodyState =
         analyzeStmtOrigins(whileStmt->getBody(), state, log, sym, functionDecl);
-    return joinStates(state, bodyState);
+    auto joined = joinStates(state, bodyState);
+    // A second iteration: a formal passed on in one iteration and used in the
+    // condition or body of the next is reused. Only the reuse facts are kept;
+    // the log already holds this loop's forwarding records.
+    std::vector<ForwardRecord> scratchLog;
+    auto again = joined;
+    noteForwards(whileStmt->getCondition(), again, scratchLog, sym,
+                 functionDecl);
+    again = analyzeStmtOrigins(whileStmt->getBody(), again, scratchLog, sym,
+                               functionDecl);
+    joined.reused.insert(again.reused.begin(), again.reused.end());
+    return joined;
   }
 
   if (auto *caseStmt = dynamic_cast<ASTCaseStmt *>(stmt)) {
@@ -374,6 +346,7 @@ OriginState analyzeStmtOrigins(ASTStmt *stmt, OriginState state,
 struct BodyFacts {
   OriginFact returned;
   std::set<int> forwarded;
+  std::set<int> reused;
   std::vector<ForwardRecord> log;
 };
 
@@ -404,69 +377,49 @@ BodyFacts analyzeBody(ASTFunction *f, SymbolTable *sym) {
     facts.returned = originForExpr(ret->getArg(), state, sym, f->getDecl());
   }
   facts.forwarded = state.forwarded;
+  facts.reused = state.reused;
   return facts;
-}
-
-/* A generic formal that receives an owned value must dispose of it on every
- * path: return it, or pass it on to a call. Otherwise nobody can free it. */
-bool formalDropsOwnedValue(const FunctionEffectSummaries::Summary &s,
-                           std::size_t i) {
-  if (s.formalModes[i] !=
-      FunctionEffectSummaries::FormalMode::DependsOnInstantiation) {
-    return false;
-  }
-  bool returned =
-      s.returnOrigin == FunctionEffectSummaries::ReturnOrigin::FromFormal &&
-      s.returnFormalIndex == static_cast<int>(i);
-  return !returned && !s.formalForwarded[i];
 }
 
 } // namespace
 
-std::shared_ptr<FunctionEffectSummaries>
-FunctionEffectSummaries::build(
-    ASTProgram *ast, SymbolTable *sym, TypeInference *types,
-    OwnershipClassifier *classifier, CallGraph *cg,
-    const std::map<ASTDeclNode *, std::vector<CopyRequirement>> *requirements) {
-  SEMANTIC_LOG(1, "function-effects") << "start";
-  auto result = std::make_shared<FunctionEffectSummaries>();
+/* What the first phase (build) leaves for the second (resolveRequirements). */
+struct FunctionEffectSummaries::BuildState {
+  ASTProgram *ast;
+  SymbolTable *sym;
+  TypeInference *types;
+  CallGraph *cg;
   std::map<ASTDeclNode *, std::vector<ForwardRecord>> forwardLogs;
   std::map<ASTDeclNode *, ASTFunction *> functionsByDecl;
+};
 
-  // Possible callees of a call: the named function, else the call graph.
-  auto targetsOf = [&](ASTFunAppExpr *call) {
-    std::vector<Summary *> targets;
-    if (auto *calleeVar = dynamic_cast<ASTVariableExpr *>(call->getFunction())) {
-      if (auto *decl = sym->getFunction(calleeVar->getName())) {
-        auto it = result->summaries.find(decl);
-        if (it != result->summaries.end()) {
-          targets.push_back(&it->second);
-        }
-      }
-    }
-    if (targets.empty() && cg != nullptr) {
-      for (auto *g : cg->getCalledFuns(call)) {
-        auto it = result->summaries.find(g->getDecl());
-        if (it != result->summaries.end()) {
-          targets.push_back(&it->second);
-        }
-      }
-    }
-    return targets;
-  };
+std::shared_ptr<FunctionEffectSummaries>
+FunctionEffectSummaries::build(ASTProgram *ast, SymbolTable *sym,
+                               TypeInference *types,
+                               OwnershipClassifier *classifier, CallGraph *cg) {
+  SEMANTIC_LOG(1, "function-effects") << "start";
+  auto result = std::make_shared<FunctionEffectSummaries>();
+  result->buildState = std::make_shared<BuildState>();
+  auto &state = *result->buildState;
+  state.ast = ast;
+  state.sym = sym;
+  state.types = types;
+  state.cg = cg;
+  auto &forwardLogs = state.forwardLogs;
+  auto &functionsByDecl = state.functionsByDecl;
 
   for (auto *f : ast->getFunctions()) {
     Summary summary;
     summary.functionName = f->getName();
     functionsByDecl[f->getDecl()] = f;
 
-    rejectUnsupportedRecursiveType(types->getInferredType(f->getDecl()).get(),
+    OwnershipTypeRules::rejectUnsupportedRecursiveType(types->getInferredType(f->getDecl()).get(),
                                    "function " + f->getName());
 
     for (auto *formal : f->getFormals()) {
       summary.formalNames.push_back(formal->getName());
       auto inferred = types->getInferredType(formal);
-      rejectUnsupportedRecursiveType(inferred.get(),
+      OwnershipTypeRules::rejectUnsupportedRecursiveType(inferred.get(),
                                      "parameter " + formal->getName() +
                                          " of function " + f->getName());
       // Own: the callee owns (and frees) the value, even when its type still
@@ -475,7 +428,7 @@ FunctionEffectSummaries::build(
       // anything, so what the call does is decided per call site.
       if (classifier->classify(formal) == OwnershipClass::Own) {
         summary.formalModes.push_back(FormalMode::Own);
-      } else if (containsTypeVariable(inferred.get())) {
+      } else if (OwnershipTypeRules::containsTypeVariable(inferred.get())) {
         summary.formalModes.push_back(FormalMode::DependsOnInstantiation);
       } else {
         summary.formalModes.push_back(FormalMode::Copy);
@@ -493,14 +446,7 @@ FunctionEffectSummaries::build(
 
     summary.formalRequirement.assign(summary.formalModes.size(),
                                      CopyRequirement::None);
-    if (requirements != nullptr) {
-      auto it = requirements->find(f->getDecl());
-      if (it != requirements->end() &&
-          it->second.size() == summary.formalRequirement.size()) {
-        summary.formalRequirement = it->second;
-      }
-    }
-
+    summary.formalRequirementReasons.assign(summary.formalModes.size(), 0);
     auto stmts = f->getStmts();
     auto *ret =
         stmts.empty() ? nullptr : dynamic_cast<ASTReturnStmt *>(stmts.back());
@@ -523,6 +469,84 @@ FunctionEffectSummaries::build(
       }
     }
 
+    // A generic formal used again after it may have been passed on is sound
+    // only when its instance is Copy: an owned value passed on was consumed.
+    for (int i : facts.reused) {
+      if (i >= 0 && static_cast<std::size_t>(i) < summary.formalModes.size() &&
+          summary.formalModes[i] == FormalMode::DependsOnInstantiation) {
+        summary.formalRequirement[i] =
+            joinRequirement(summary.formalRequirement[i], CopyRequirement::Self);
+        summary.formalRequirementReasons[i] |= UsedAfterPassedOn;
+      }
+    }
+
+    // A generic formal must be disposed of on every path, by returning it or
+    // passing it on: a body compiled once for every instantiation cannot free
+    // a value of variable type. Otherwise its instance must be Copy.
+    for (std::size_t i = 0; i < summary.formalModes.size(); ++i) {
+      bool returned = summary.returnOrigin == ReturnOrigin::FromFormal &&
+                      summary.returnFormalIndex == static_cast<int>(i);
+      auto formalType = types->getInferredType(f->getFormals()[i]);
+      if (summary.formalModes[i] == FormalMode::DependsOnInstantiation &&
+          OwnershipTypeRules::classDependsOnInstantiation(formalType.get()) &&
+          !returned && !summary.formalForwarded[i]) {
+        summary.formalRequirement[i] =
+            joinRequirement(summary.formalRequirement[i], CopyRequirement::Self);
+        summary.formalRequirementReasons[i] |= NotDisposed;
+      }
+    }
+
+    result->summaries[f->getDecl()] = std::move(summary);
+  }
+  return result;
+}
+
+std::vector<FunctionEffectSummaries::Summary *>
+FunctionEffectSummaries::targetsOf(ASTFunAppExpr *call) {
+  // Possible callees of a call: the named function, else the call graph.
+  std::vector<Summary *> targets;
+  if (auto *calleeVar = dynamic_cast<ASTVariableExpr *>(call->getFunction())) {
+    if (auto *decl = buildState->sym->getFunction(calleeVar->getName())) {
+      auto it = summaries.find(decl);
+      if (it != summaries.end()) {
+        targets.push_back(&it->second);
+      }
+    }
+  }
+  if (targets.empty() && buildState->cg != nullptr) {
+    for (auto *g : buildState->cg->getCalledFuns(call)) {
+      auto it = summaries.find(g->getDecl());
+      if (it != summaries.end()) {
+        targets.push_back(&it->second);
+      }
+    }
+  }
+  return targets;
+}
+
+void FunctionEffectSummaries::resolveRequirements(
+    const std::map<ASTDeclNode *, std::vector<FormalRequirement>> *requirements) {
+  auto *result = this;
+  auto *ast = buildState->ast;
+  auto *sym = buildState->sym;
+  auto *types = buildState->types;
+  auto &forwardLogs = buildState->forwardLogs;
+  auto &functionsByDecl = buildState->functionsByDecl;
+
+  // Requirements the position check found in generic bodies join the ones the
+  // body walk recorded (reuse, not disposed).
+  for (auto &[decl, summary] : summaries) {
+    if (requirements != nullptr) {
+      auto it = requirements->find(decl);
+      if (it != requirements->end() &&
+          it->second.size() == summary.formalRequirement.size()) {
+        for (std::size_t i = 0; i < it->second.size(); ++i) {
+          summary.formalRequirement[i] =
+              joinRequirement(summary.formalRequirement[i], it->second[i].kind);
+          summary.formalRequirementReasons[i] |= it->second[i].reasons;
+        }
+      }
+    }
     SEMANTIC_LOG(2, "function-effects")
         << "function=" << summary.functionName
         << " return-origin=" << returnOriginName(summary.returnOrigin)
@@ -534,29 +558,6 @@ FunctionEffectSummaries::build(
           << " passed-on=" << (summary.formalForwarded[i] ? "yes" : "no")
           << " requires=" << requirementName(summary.formalRequirement[i]);
     }
-    result->summaries[f->getDecl()] = std::move(summary);
-  }
-
-  // "Passed on" is only a disposal if the receiving formal disposes of the
-  // value in turn. Propagate drops backwards through generic callees until
-  // nothing changes.
-  bool changed = true;
-  while (changed) {
-    changed = false;
-    for (auto &[decl, summary] : result->summaries) {
-      for (const auto &record : forwardLogs[decl]) {
-        if (!summary.formalForwarded[record.formal]) {
-          continue;
-        }
-        for (Summary *target : targetsOf(record.call)) {
-          if (record.position < target->formalModes.size() &&
-              formalDropsOwnedValue(*target, record.position)) {
-            summary.formalForwarded[record.formal] = false;
-            changed = true;
-          }
-        }
-      }
-    }
   }
 
   // Call-site effects: which actuals each call consumes. Named callees use
@@ -565,7 +566,7 @@ FunctionEffectSummaries::build(
   CallCollector collector;
   ast->accept(&collector);
 
-  // A generic body that takes the value behind a borrowed formal (AliasCheck)
+  // A generic body that takes the value behind a borrowed formal (found by BorrowChecker::checkPositions)
   // is sound only for Copy referents. Decide at each call from the actual's
   // type; where that type is itself still generic, the requirement moves to
   // the enclosing function's formal and the loop runs again.
@@ -575,7 +576,7 @@ FunctionEffectSummaries::build(
     if (req == CopyRequirement::Referent) {
       auto *ref = dynamic_cast<const ReferenceType *>(actualType);
       if (ref == nullptr) {
-        return containsTypeVariable(const_cast<TopType *>(actualType))
+        return OwnershipTypeRules::containsTypeVariable(const_cast<TopType *>(actualType))
                    ? Verdict::Undetermined
                    : Verdict::Satisfied;
       }
@@ -584,7 +585,7 @@ FunctionEffectSummaries::build(
     if (OwnershipClassifier::classifyType(subject) == OwnershipClass::Own) {
       return Verdict::Violated;
     }
-    if (containsTypeVariable(const_cast<TopType *>(subject))) {
+    if (OwnershipTypeRules::classDependsOnInstantiation(subject)) {
       return Verdict::Undetermined;
     }
     return Verdict::Satisfied;
@@ -616,7 +617,7 @@ FunctionEffectSummaries::build(
     return -1;
   };
 
-  changed = true;
+  bool changed = true;
   while (changed) {
     changed = false;
     for (auto &[call, scope] : collector.calls) {
@@ -642,46 +643,99 @@ FunctionEffectSummaries::build(
             continue;
           }
           if (verdict == Verdict::Violated) {
+            unsigned reasons = s->formalRequirementReasons[i];
+            // Report the reason that applies to how this actual violates the
+            // requirement: an owned value itself (Self) or behind a borrow.
+            bool selfViolated =
+                judgeOne(CopyRequirement::Self, actualType.get()) ==
+                Verdict::Violated;
             std::ostringstream oss;
-            oss << "call " << *call << " on line " << call->getLine()
-                << " moves an owned value out of the borrow: callee '"
-                << s->functionName << "' "
-                << (req == CopyRequirement::Self
-                        ? "hands a borrow of formal '"
-                        : "dereferences formal '")
-                << s->formalNames[i]
-                << (req == CopyRequirement::Self
-                        ? "' to a callee that takes the value behind it"
-                        : "' in a position that takes ownership");
-            throw SemanticError(oss.str());
+            oss << "call " << *call << " on line " << call->getLine();
+            if (selfViolated && (reasons & NotDisposed) &&
+                !(reasons & UsedAfterPassedOn)) {
+              std::ostringstream drop;
+              drop << "owned value passed to generic formal '"
+                   << s->formalNames[i] << "' of '" << s->functionName
+                   << "' on line " << call->getLine()
+                   << ": the callee neither returns it"
+                   << (s->returnOrigin == ReturnOrigin::Unknown
+                           ? " on every path"
+                           : "")
+                   << " nor passes it on, and cannot free a value whose type "
+                      "it does not know";
+              RuleToggles::reject("generic-drop", drop.str());
+              continue;
+            }
+            if (selfViolated && (reasons & UsedAfterPassedOn)) {
+              oss << " passes an owned value to generic formal '"
+                  << s->formalNames[i] << "' of '" << s->functionName
+                  << "', which uses it again after passing it on";
+            } else if (!selfViolated && (reasons & OverwritesThroughBorrow) &&
+                       !(reasons & MovesOutOfBorrow)) {
+              oss << " overwrites an owned value through the borrow: callee '"
+                  << s->functionName << "' writes through formal '"
+                  << s->formalNames[i] << "'";
+            } else if (selfViolated && (reasons & LendsToMoveOut)) {
+              oss << " moves an owned value out of the borrow: callee '"
+                  << s->functionName << "' hands a borrow of formal '"
+                  << s->formalNames[i]
+                  << "' to a callee that takes the value behind it";
+            } else {
+              oss << " moves an owned value out of the borrow: callee '"
+                  << s->functionName << "' dereferences formal '"
+                  << s->formalNames[i] << "' in a position that takes ownership";
+            }
+            RuleToggles::reject("generic-copy-bound", oss.str());
+            continue;
           }
 
           // Undetermined: the enclosing function is generic here too. Its
           // callers must decide, so the requirement moves to its formal.
           CopyRequirement inherited = CopyRequirement::Self;
+          unsigned inheritedReasons = s->formalRequirementReasons[i];
           ASTExpr *source = actuals[i];
           if (req != CopyRequirement::Self) {
             if (auto *borrow = dynamic_cast<ASTBorrowExpr *>(source)) {
               source = borrow->getVar(); // &x: x itself must be Copy
+              inheritedReasons |= LendsToMoveOut;
             } else {
               inherited = req;
             }
           }
-          int j = formalIndexOf(source, scope);
+          // Which formal of the enclosing function the actual is: recorded by
+          // the body walk (it follows local copies of a formal); for `&x`, the
+          // borrowed variable itself.
+          int j = -1;
+          if (source == actuals[i]) {
+            for (const auto &record : forwardLogs[scope]) {
+              if (record.call == call && record.position == i) {
+                j = record.formal;
+              }
+            }
+          }
+          if (j < 0) {
+            j = formalIndexOf(source, scope);
+          }
           if (j < 0) {
             std::ostringstream oss;
             oss << "call " << *call << " on line " << call->getLine()
                 << ": cannot tell whether argument " << i << " ("
                 << *actuals[i] << ") refers to an owned value that callee '"
                 << s->functionName
-                << "' would take; pass a formal parameter or a borrow of one";
-            throw SemanticError(oss.str());
+                << "' would take; pass the formal parameter itself (or a "
+                   "borrow of it) rather than a local copy of it";
+            RuleToggles::reject("generic-untracked-actual", oss.str());
+            continue;
           }
           Summary &caller = result->summaries[scope];
           CopyRequirement joined =
               joinRequirement(caller.formalRequirement[j], inherited);
-          if (joined != caller.formalRequirement[j]) {
+          unsigned joinedReasons =
+              caller.formalRequirementReasons[j] | inheritedReasons;
+          if (joined != caller.formalRequirement[j] ||
+              joinedReasons != caller.formalRequirementReasons[j]) {
             caller.formalRequirement[j] = joined;
+            caller.formalRequirementReasons[j] = joinedReasons;
             changed = true;
             SEMANTIC_LOG(2, "function-effects")
                 << "function=" << caller.functionName << " formal=" << j
@@ -715,36 +769,24 @@ FunctionEffectSummaries::build(
         case FormalMode::Copy:
           consumes[i] = false;
           break;
-        case FormalMode::DependsOnInstantiation: {
-          if (!actualOwn) {
-            consumes[i] = false;
-            break;
-          }
-          // The callee takes the value, but a generic body cannot free a
-          // value of variable type: it must return it or pass it on.
-          if (!formalDropsOwnedValue(*s, i)) {
-            consumes[i] = true;
-            break;
-          }
-          std::ostringstream oss;
-          oss << "owned value passed to generic formal '" << s->formalNames[i]
-              << "' of '" << s->functionName << "' on line " << call->getLine()
-              << " is neither returned"
-              << (s->returnOrigin == ReturnOrigin::Unknown ? " on every path"
-                                                           : "")
-              << " nor borrowed nor passed on by the callee";
-          throw SemanticError(oss.str());
-        }
+        case FormalMode::DependsOnInstantiation:
+          // Consumed when the instance owns. A body that does not dispose of
+          // the value carries a Copy requirement, already judged above.
+          consumes[i] = actualOwn;
+          break;
         }
       }
       if (first) {
         effect.consumes = consumes;
         first = false;
       } else if (consumes != effect.consumes) {
-        std::ostringstream oss;
-        oss << "call on line " << call->getLine()
+        // Unreachable in TOP: a function value's possible targets are unified to
+        // one function type, so their formals classify alike. An internal
+        // invariant, not a language rule.
+        std::ostringstream oss; // LCOV_EXCL_LINE
+        oss << "call on line " << call->getLine() // LCOV_EXCL_LINE
             << " has possible targets that disagree on argument ownership";
-        throw SemanticError(oss.str());
+        throw InternalError(oss.str()); // LCOV_EXCL_LINE
       }
     }
 
@@ -761,7 +803,7 @@ FunctionEffectSummaries::build(
   SEMANTIC_LOG(1, "function-effects")
       << "complete functions=" << result->summaries.size()
       << " calls=" << result->callEffects.size();
-  return result;
+  buildState.reset();
 }
 
 const FunctionEffectSummaries::CallEffect *
