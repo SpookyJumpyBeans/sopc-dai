@@ -1,0 +1,18 @@
+// Oral exam artifact 2: the scope table in ORAL-D2.md is generated from this.
+//
+//   topc --psym programs/oral_scopes.sop
+//
+// A lambda before a loop, a loop that uses a declared binder, and two nested
+// lambdas whose parameter shadows nothing -- `e` is both a local of main and a
+// parameter of the lambda on line 9, in two different scopes.
+main() {
+  var s, e, acc, add, scale;
+  s = [1, 2, 3];
+  acc = 0;
+  add = (a, b) => a + b;
+  for (e : s) {
+    acc = add(acc, e);
+  }
+  scale = (e) => (k) => e * k;
+  return acc;
+}

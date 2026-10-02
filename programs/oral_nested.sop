@@ -1,0 +1,17 @@
+// Oral exam artifact 1: the AST sketch in ORAL-D2.md is generated from this.
+//
+//   topc --past=ascii programs/oral_nested.sop
+//
+// A sequence literal and a lambda, with a borrowed-sequence loop inside a range
+// loop, and a slice with a missing upper bound under a length.
+main() {
+  var s, e, i, x, f, lo, hi;
+  s = [1, 2*2, 3];
+  f = (a) => a + 1;
+  for (i : lo .. hi by 2) {
+    for (e : &s) {
+      x = f(e) + #s[lo:];
+    }
+  }
+  return 0;
+}
