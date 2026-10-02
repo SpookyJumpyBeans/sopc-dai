@@ -44,9 +44,12 @@ deliverable still does, with no change to its AST, its printed form, or its
 reported symbols.
 
 **R0.5 — No construct is rewritten into others.**
-All seven new forms are represented directly, each with its own AST node. What a
-rewrite would have had to decide, and why this phase cannot decide it, is
-recorded in `SOLUTION-D2.md`.
+All seven new forms are represented directly, each with its own AST node.
+Rewriting `for (e : s)` into an indexed loop would have to decide whether the
+subject is an owning reference or a borrow, because the two differ in who frees
+it; that mode is read off a solved type and does not exist until Deliverable 3
+runs inference. A rewrite that cannot answer its own question builds, prints,
+and passes these tests, then fails later. Recorded in full in `SOLUTION-D2.md`.
 
 ---
 
@@ -229,8 +232,15 @@ Rejected, each as `Address of error on line L: <expr> not an l-value`: `&#s`,
 something in memory to refer to. A slice names a range rather than a single
 element, a length names a computed integer, and a literal names a value with no
 storage — none of which the front end can hand out a reference to without
-inventing storage. Deciding this needs structure only, not types, which is why
-it belongs here rather than in Deliverable 3.
+inventing storage.
+
+Deciding this needs only the node and its shape, with no appeal to a solved
+type, to the statements before it, or to a call site. In the course's
+classification of ownership facts that is a *position* fact rather than a
+read-off of an inferred type, which is why it is decidable here and does not
+wait for Deliverable 3. By contrast, whether the thing borrowed is `own&` or
+`borrow&` is a read-off of the inferred mode and is therefore not a question
+this phase can ask (**R0.2**).
 
 **R7.5 — Weeding does not check what a borrow is later used for.**
 Whether a borrow outlives its referent, aliases another, or appears where a
