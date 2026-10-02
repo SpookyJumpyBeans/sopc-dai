@@ -48,9 +48,17 @@ public:
   //! Each lambda's parameters, keyed by its --psym designation.
   std::map<std::string, std::map<std::string, ASTDeclNode *>> lambdaMap;
 
+  /*! rief Collect local names, and optionally each lambda's parameters.
+   *
+   * \param lambdaOut When non-null, receives the lambda parameter map keyed by
+   * each lambda's --psym designation. The parameter is optional so callers that
+   * only want locals keep the original signature.
+   */
   static std::map<ASTDeclNode *, std::map<std::string, ASTDeclNode *>>
   build(ASTProgram *p,
-        std::map<std::string, std::pair<ASTDeclNode *, bool>> fMap);
+        std::map<std::string, std::pair<ASTDeclNode *, bool>> fMap,
+        std::map<std::string, std::map<std::string, ASTDeclNode *>> *lambdaOut =
+            nullptr);
 
   virtual bool visit(ASTFunction *element) override;
   virtual void endVisit(ASTFunction *element) override;

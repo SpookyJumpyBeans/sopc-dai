@@ -213,3 +213,33 @@ TEST_CASE("SOP Printer: R4.3 node printing is what diagnostics quote",
   PrettyPrinter::print(ast.get(), out, ' ', 2);
   REQUIRE_THAT(out.str(), Catch::Matchers::ContainsSubstring("#s"));
 }
+
+/* ------------------------------------------------- R0.4: no TOP regression */
+
+TEST_CASE("SOP Printer: R0.4 TOP programs print exactly as before",
+          "[SOP Printer]") {
+  // Every construct this deliverable did not touch, printed through the same
+  // visitor the new alternatives were added to. If a new endVisit had
+  // mismanaged the result stack, these would be the first casualties.
+  SECTION("while, if, output, error") {
+    auto out = printed("main() { var x, y;"
+                       "  x = 0;"
+                       "  while (x > 0) { x = x - 1; }"
+                       "  if (x > y) { output x; } else { output y; }"
+                       "  return 0; }");
+    REQUIRE_THAT(out, Catch::Matchers::ContainsSubstring("while ((x > 0))"));
+    REQUIRE_THAT(out, Catch::Matchers::ContainsSubstring("if ((x > y))"));
+    REQUIRE_THAT(out, Catch::Matchers::ContainsSubstring("output x;"));
+  }
+  SECTION("alloc, borrow, deref") {
+    auto out = printed("read(p) { return *p; }\n"
+                       "main() { var x, r; x = 1; r = read(&x); return 0; }");
+    REQUIRE_THAT(out, Catch::Matchers::ContainsSubstring("read(&x)"));
+    REQUIRE_THAT(out, Catch::Matchers::ContainsSubstring("*p"));
+  }
+  SECTION("a TOP program round-trips") {
+    auto once = printed("main() { var x, y; x = 1; y = x * 2 + 1;"
+                        " while (y > 0) { y = y - 1; } return y; }");
+    REQUIRE(printed(once) == once);
+  }
+}

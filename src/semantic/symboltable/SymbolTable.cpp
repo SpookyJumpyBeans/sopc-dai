@@ -9,10 +9,8 @@
 std::shared_ptr<SymbolTable> SymbolTable::build(ASTProgram *p) {
   SEMANTIC_LOG(1, "symbol-table") << "start";
   auto fMap = FunctionNameCollector::build(p);
-  LocalNameCollector localCollector(fMap);
-  p->accept(&localCollector);
-  auto lMap = localCollector.lMap;
-  auto lamMap = localCollector.lambdaMap;
+  std::map<std::string, std::map<std::string, ASTDeclNode *>> lamMap;
+  auto lMap = LocalNameCollector::build(p, fMap, &lamMap);
   auto [tMap, cMap] = TypeNameCollector::build(p);
   std::size_t localCount = 0;
   for (const auto &scope : lMap) {

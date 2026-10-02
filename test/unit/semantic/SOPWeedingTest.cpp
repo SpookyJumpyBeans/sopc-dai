@@ -7,6 +7,7 @@
  */
 
 #include "ASTHelper.h"
+#include "BorrowChecker.h"
 #include "CheckAssignable.h"
 #include "SemanticError.h"
 
@@ -164,4 +165,75 @@ TEST_CASE("SOP Weeding: R0.1 weeding does not care what is indexed",
 TEST_CASE("SOP Weeding: R0.3 reversed slice bounds are not checked",
           "[SOP Weeding]") {
   REQUIRE_NOTHROW(check(assigning("x = s[5:1];")));
+}
+
+/* ------------------------------------------- R7.5: borrowed iteration */
+
+namespace {
+
+//! Run the pre-type borrow position check, which decides where a borrow may
+//! appear at all, separately from what it may target.
+void checkPositions(const std::string &source) {
+  std::stringstream stream;
+  stream << source;
+  auto ast = ASTHelper::build_ast(stream);
+  BorrowChecker::check(ast.get());
+}
+
+} // namespace
+
+TEST_CASE("SOP Weeding: R7.5 a borrowed sequence may be iterated",
+          "[SOP Weeding]") {
+  // Before SOP a borrow could only be an immediate call argument. Lending a
+  // sequence to a loop is the second position where that is the point, so the
+  // subject of a sequence loop is approved.
+  REQUIRE_NOTHROW(checkPositions(
+      "main() { var s, e, x; s = [1, 2]; for (e : &s) { x = e; } return 0; }"));
+}
+
+TEST_CASE("SOP Weeding: R7.5 an unborrowed subject is unaffected",
+          "[SOP Weeding]") {
+  REQUIRE_NOTHROW(checkPositions(
+      "main() { var s, e, x; s = [1, 2]; for (e : s) { x = e; } return 0; }"));
+}
+
+TEST_CASE("SOP Weeding: R7.5 storing a borrow in a variable stays rejected",
+          "[SOP Weeding]") {
+  // The new position is the loop subject only; it does not relax the rule.
+  REQUIRE_THROWS_AS(
+      checkPositions("main() { var x, r; x = 1; r = &x; return 0; }"),
+      SemanticError);
+}
+
+TEST_CASE("SOP Weeding: R7.5 a borrow is still rejected in arithmetic",
+          "[SOP Weeding]") {
+  REQUIRE_THROWS_AS(
+      checkPositions("main() { var x, y; x = 1; y = &x + 1; return 0; }"),
+      SemanticError);
+}
+
+TEST_CASE("SOP Weeding: R7.6 the subject is not checked for being a sequence",
+          "[SOP Weeding]") {
+  // Borrowing and iterating an integer is ill typed and passes here: whether
+  // the subject owns a sequence is read off a solved type.
+  REQUIRE_NOTHROW(checkPositions(
+      "main() { var n, e, x; n = 7; for (e : &n) { x = e; } return 0; }"));
+}
+
+TEST_CASE("SOP Weeding: R1.4 R2.4 R3.5 the literal, index and slice rules",
+          "[SOP Weeding]") {
+  // The cross-referenced rules, asserted together so each requirement that
+  // points at R7.2/R7.3/R7.4 has a test naming it.
+  SECTION("R1.4 a literal is neither") {
+    REQUIRE_THROWS_AS(check(assigning("[1, 2] = x;")), SemanticError);
+    REQUIRE_THROWS_AS(check(borrowing("[1, 2]")), SemanticError);
+  }
+  SECTION("R2.4 an index is a borrow target but not an l-value") {
+    REQUIRE_NOTHROW(check(borrowing("s[i]")));
+    REQUIRE_THROWS_AS(check(assigning("s[i] = x;")), SemanticError);
+  }
+  SECTION("R3.5 a slice is neither") {
+    REQUIRE_THROWS_AS(check(assigning("s[0:1] = x;")), SemanticError);
+    REQUIRE_THROWS_AS(check(borrowing("s[0:1]")), SemanticError);
+  }
 }

@@ -5,9 +5,12 @@
 
 std::map<ASTDeclNode *, std::map<std::string, ASTDeclNode *>>
 LocalNameCollector::build(
-    ASTProgram *p, std::map<std::string, std::pair<ASTDeclNode *, bool>> fMap) {
+    ASTProgram *p, std::map<std::string, std::pair<ASTDeclNode *, bool>> fMap,
+    std::map<std::string, std::map<std::string, ASTDeclNode *>> *lambdaOut) {
   LocalNameCollector visitor(fMap);
   p->accept(&visitor);
+  if (lambdaOut != nullptr)
+    *lambdaOut = visitor.lambdaMap;
   return visitor.lMap;
 }
 

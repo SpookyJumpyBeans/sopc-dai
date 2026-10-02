@@ -14,16 +14,20 @@
 #include "ASTForRangeStmt.h"
 #include "ASTForEachStmt.h"
 
+#include "ASTHelper.h"
+
 #include "ASTBlockStmt.h"
 #include "ASTBorrowExpr.h"
 #include "ASTDeclNode.h"
 #include "ASTNumberExpr.h"
 #include "ASTVariableExpr.h"
 #include "ASTVisitor.h"
+#include "ASTWhileStmt.h"
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -445,4 +449,102 @@ TEST_CASE("SOP AST: replaceChild reports failure for a node that is not a child"
   auto stranger = num(5);
 
   REQUIRE_FALSE(node.replaceChild(stranger.get(), num(6)));
+}
+
+/* ======================================= structural claims built from source */
+
+/* The tests above construct nodes by hand. These build from source instead,
+ * because the claims they check are about what the *builder* produces: which
+ * node type a form yields, and how chained forms nest. */
+
+TEST_CASE("SOP AST: R2.2 chained indexing nests left-associatively",
+          "[SOP AST]") {
+  // s[0][1] is (s[0])[1], not a two-dimensional index: the outer node's
+  // sequence child is itself an index.
+  std::stringstream stream;
+  stream << "main() { var s, x; s = [[1, 2]]; x = s[0][1]; return 0; }";
+  auto ast = ASTHelper::build_ast(stream);
+  auto *outer = ASTHelper::find_node<ASTSeqIndexExpr>(ast);
+
+  REQUIRE(outer != nullptr);
+  REQUIRE(dynamic_cast<ASTSeqIndexExpr *>(outer->getSeq()) != nullptr);
+}
+
+TEST_CASE("SOP AST: R3.3 a slice builds a slice node, never an index",
+          "[SOP AST]") {
+  // The structural distinction the weeding rule rests on: if any slice form
+  // collapsed into an index node, &s[0:1] would become a legal borrow target.
+  for (const char *form : {"s[0:1]", "s[0:]", "s[:1]", "s[:]"}) {
+    std::stringstream stream;
+    stream << "main() { var s, x; s = [1, 2]; x = " << form
+           << "; return 0; }";
+    auto ast = ASTHelper::build_ast(stream);
+
+    REQUIRE(ASTHelper::find_node<ASTSeqSliceExpr>(ast) != nullptr);
+    REQUIRE(ASTHelper::find_node<ASTSeqIndexExpr>(ast) == nullptr);
+  }
+}
+
+TEST_CASE("SOP AST: R3.3 an index builds an index node, never a slice",
+          "[SOP AST]") {
+  std::stringstream stream;
+  stream << "main() { var s, x; s = [1, 2]; x = s[0]; return 0; }";
+  auto ast = ASTHelper::build_ast(stream);
+
+  REQUIRE(ASTHelper::find_node<ASTSeqIndexExpr>(ast) != nullptr);
+  REQUIRE(ASTHelper::find_node<ASTSeqSliceExpr>(ast) == nullptr);
+}
+
+TEST_CASE("SOP AST: R0.5 a sequence loop is represented, not rewritten",
+          "[SOP AST]") {
+  // Nothing is lowered here: for (e : s) yields a ForEachStmt and introduces
+  // no while loop, no counter, and no index expression. Rewriting it would
+  // need the subject's mode, which only a solved type provides.
+  std::stringstream stream;
+  stream << "main() { var s, e, x; s = [1, 2]; for (e : s) { x = e; } "
+            "return 0; }";
+  auto ast = ASTHelper::build_ast(stream);
+
+  REQUIRE(ASTHelper::find_node<ASTForEachStmt>(ast) != nullptr);
+  REQUIRE(ASTHelper::find_node<ASTWhileStmt>(ast) == nullptr);
+  REQUIRE(ASTHelper::find_node<ASTSeqIndexExpr>(ast) == nullptr);
+}
+
+TEST_CASE("SOP AST: R0.5 a range loop is represented, not rewritten",
+          "[SOP AST]") {
+  std::stringstream stream;
+  stream << "main() { var i, x, lo, hi; for (i : lo .. hi) { x = i; } "
+            "return 0; }";
+  auto ast = ASTHelper::build_ast(stream);
+
+  REQUIRE(ASTHelper::find_node<ASTForRangeStmt>(ast) != nullptr);
+  REQUIRE(ASTHelper::find_node<ASTWhileStmt>(ast) == nullptr);
+}
+
+TEST_CASE("SOP AST: R6.2 a borrowed subject survives the builder",
+          "[SOP AST]") {
+  std::stringstream stream;
+  stream << "main() { var s, e, x; s = [1, 2]; for (e : &s) { x = e; } "
+            "return 0; }";
+  auto ast = ASTHelper::build_ast(stream);
+  auto *loop = ASTHelper::find_node<ASTForEachStmt>(ast);
+
+  REQUIRE(loop != nullptr);
+  REQUIRE(dynamic_cast<ASTBorrowExpr *>(loop->getSubject()) != nullptr);
+}
+
+TEST_CASE("SOP AST: R0.2 the AST is identical whether or not the borrow is sound",
+          "[SOP AST]") {
+  // Ownership is not reasoned about here, so borrowing an integer builds the
+  // same shape as borrowing a sequence.
+  std::stringstream sequence, integer;
+  sequence << "main() { var s, e, x; s = [1]; for (e : &s) { x = e; } return 0; }";
+  integer << "main() { var n, e, x; n = 7; for (e : &n) { x = e; } return 0; }";
+
+  for (auto *stream : {&sequence, &integer}) {
+    auto ast = ASTHelper::build_ast(*stream);
+    auto *loop = ASTHelper::find_node<ASTForEachStmt>(ast);
+    REQUIRE(loop != nullptr);
+    REQUIRE(dynamic_cast<ASTBorrowExpr *>(loop->getSubject()) != nullptr);
+  }
 }
