@@ -67,6 +67,18 @@ public:
 
   virtual bool visit(ASTSeqExpr *element) { return true; }
   virtual void endVisit(ASTSeqExpr *element) {}
+  virtual bool visit(ASTSeqIndexExpr *element) { return true; }
+  virtual void endVisit(ASTSeqIndexExpr *element) {}
+  virtual bool visit(ASTSeqSliceExpr *element) { return true; }
+  virtual void endVisit(ASTSeqSliceExpr *element) {}
+  virtual bool visit(ASTSeqLengthExpr *element) { return true; }
+  virtual void endVisit(ASTSeqLengthExpr *element) {}
+  virtual bool visit(ASTLambdaExpr *element) { return true; }
+  virtual void endVisit(ASTLambdaExpr *element) {}
+  virtual bool visit(ASTForRangeStmt *element) { return true; }
+  virtual void endVisit(ASTForRangeStmt *element) {}
+  virtual bool visit(ASTForEachStmt *element) { return true; }
+  virtual void endVisit(ASTForEachStmt *element) {}
 
   // TOP extensions relative to TIP
 

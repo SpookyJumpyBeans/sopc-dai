@@ -593,6 +593,171 @@ Any ASTBuilder::visitAssignStmt(TOPParser::AssignStmtContext *ctx) {
   return "";
 }
 
+// ---------------------------------------------------------------------------
+// SOP front end: sequences, slices, lambdas, iteration
+// ---------------------------------------------------------------------------
+
+Any ASTBuilder::visitSeqExpr(TOPParser::SeqExprContext *ctx) {
+  std::vector<std::shared_ptr<ASTExpr>> elements;
+  for (auto e : ctx->expr()) {
+    visit(e);
+    elements.push_back(visitedExpr);
+  }
+  visitedExpr = std::make_shared<ASTSeqExpr>(elements);
+
+  LOG_S(1) << "Built AST node " << *visitedExpr;
+
+  visitedExpr->setLocation(ctx->getStart()->getLine(),
+                           ctx->getStart()->getCharPositionInLine());
+  return "";
+} // LCOV_EXCL_LINE
+
+Any ASTBuilder::visitIndexExpr(TOPParser::IndexExprContext *ctx) {
+  visit(ctx->expr(0));
+  auto seq = visitedExpr;
+  visit(ctx->expr(1));
+  auto index = visitedExpr;
+  visitedExpr = std::make_shared<ASTSeqIndexExpr>(seq, index);
+
+  LOG_S(1) << "Built AST node " << *visitedExpr;
+
+  visitedExpr->setLocation(ctx->getStart()->getLine(),
+                           ctx->getStart()->getCharPositionInLine());
+  return "";
+} // LCOV_EXCL_LINE
+
+/*
+ * The slice rule is `expr '[' expr? ':' expr? ']'`, so ctx->expr() cannot say
+ * which bounds were written: s[lo:] and s[:hi] both yield two expressions.
+ * The colon is what distinguishes them, so the children are walked and each
+ * expression is attributed to the side of the colon it falls on. A bound that
+ * was not written stays null, which is how the node records its absence.
+ */
+Any ASTBuilder::visitSliceExpr(TOPParser::SliceExprContext *ctx) {
+  std::shared_ptr<ASTExpr> seq = nullptr;
+  std::shared_ptr<ASTExpr> lower = nullptr;
+  std::shared_ptr<ASTExpr> upper = nullptr;
+
+  bool seenColon = false;
+  bool seenSeq = false;
+  for (auto child : ctx->children) {
+    if (auto *terminal = dynamic_cast<antlr4::tree::TerminalNode *>(child)) {
+      if (terminal->getText() == ":")
+        seenColon = true;
+      continue;
+    }
+    auto *expr = dynamic_cast<TOPParser::ExprContext *>(child);
+    if (expr == nullptr)
+      continue;
+
+    visit(expr);
+    if (!seenSeq) {
+      seq = visitedExpr;
+      seenSeq = true;
+    } else if (!seenColon) {
+      lower = visitedExpr;
+    } else {
+      upper = visitedExpr;
+    }
+  }
+
+  visitedExpr = std::make_shared<ASTSeqSliceExpr>(seq, lower, upper);
+
+  LOG_S(1) << "Built AST node " << *visitedExpr;
+
+  visitedExpr->setLocation(ctx->getStart()->getLine(),
+                           ctx->getStart()->getCharPositionInLine());
+  return "";
+} // LCOV_EXCL_LINE
+
+Any ASTBuilder::visitLengthExpr(TOPParser::LengthExprContext *ctx) {
+  visit(ctx->expr());
+  visitedExpr = std::make_shared<ASTSeqLengthExpr>(visitedExpr);
+
+  LOG_S(1) << "Built AST node " << *visitedExpr;
+
+  visitedExpr->setLocation(ctx->getStart()->getLine(),
+                           ctx->getStart()->getCharPositionInLine());
+  return "";
+} // LCOV_EXCL_LINE
+
+Any ASTBuilder::visitLambdaExpr(TOPParser::LambdaExprContext *ctx) {
+  std::vector<std::shared_ptr<ASTDeclNode>> params;
+  for (auto decl : ctx->nameDeclaration()) {
+    visit(decl);
+    params.push_back(visitedDeclNode);
+  }
+  visit(ctx->expr());
+  auto body = visitedExpr;
+
+  visitedExpr = std::make_shared<ASTLambdaExpr>(params, body);
+
+  LOG_S(1) << "Built AST node " << *visitedExpr;
+
+  visitedExpr->setLocation(ctx->getStart()->getLine(),
+                           ctx->getStart()->getCharPositionInLine());
+  return "";
+} // LCOV_EXCL_LINE
+
+/*
+ * The grammar writes a loop binder as a nameDeclaration, but the loop does not
+ * declare it -- it uses a var the enclosing function already declared. So the
+ * binder is built as a variable reference rather than a declaration node.
+ * Building a declaration here would install the name during symbol processing
+ * and an undeclared binder would be silently accepted.
+ */
+Any ASTBuilder::visitForRangeStmt(TOPParser::ForRangeStmtContext *ctx) {
+  auto binder = std::make_shared<ASTVariableExpr>(
+      ctx->nameDeclaration()->IDENTIFIER()->getText());
+  binder->setLocation(
+      ctx->nameDeclaration()->getStart()->getLine(),
+      ctx->nameDeclaration()->getStart()->getCharPositionInLine());
+
+  visit(ctx->expr(0));
+  auto lower = visitedExpr;
+  visit(ctx->expr(1));
+  auto upper = visitedExpr;
+
+  std::shared_ptr<ASTExpr> step = nullptr;
+  if (ctx->KBY() != nullptr) {
+    visit(ctx->expr(2));
+    step = visitedExpr;
+  }
+
+  visit(ctx->statement());
+  auto body = visitedStmt;
+
+  visitedStmt =
+      std::make_shared<ASTForRangeStmt>(binder, lower, upper, step, body);
+
+  LOG_S(1) << "Built AST node " << *visitedStmt;
+
+  visitedStmt->setLocation(ctx->getStart()->getLine(),
+                           ctx->getStart()->getCharPositionInLine());
+  return "";
+} // LCOV_EXCL_LINE
+
+Any ASTBuilder::visitForEachStmt(TOPParser::ForEachStmtContext *ctx) {
+  auto binder = std::make_shared<ASTVariableExpr>(
+      ctx->nameDeclaration()->IDENTIFIER()->getText());
+  binder->setLocation(
+      ctx->nameDeclaration()->getStart()->getLine(),
+      ctx->nameDeclaration()->getStart()->getCharPositionInLine());
+
+  visit(ctx->expr());
+  auto subject = visitedExpr;
+  visit(ctx->statement());
+  auto body = visitedStmt;
+
+  visitedStmt = std::make_shared<ASTForEachStmt>(binder, subject, body);
+
+  LOG_S(1) << "Built AST node " << *visitedStmt;
+
+  visitedStmt->setLocation(ctx->getStart()->getLine(),
+                           ctx->getStart()->getCharPositionInLine());
+  return "";
+} // LCOV_EXCL_LINE
+
 std::string ASTBuilder::generateSHA256(std::string tohash) {
   std::vector<unsigned char> hash(picosha2::k_digest_size);
   picosha2::hash256(tohash.begin(), tohash.end(), hash.begin(), hash.end());

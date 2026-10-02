@@ -59,6 +59,15 @@ public:
   Any visitAssignStmt(TOPParser::AssignStmtContext *ctx) override;
   Any visitBlockStmt(TOPParser::BlockStmtContext *ctx) override;
   Any visitWhileStmt(TOPParser::WhileStmtContext *ctx) override;
+
+  // SOP front end: sequences, slices, lambdas, iteration
+  Any visitSeqExpr(TOPParser::SeqExprContext *ctx) override;
+  Any visitIndexExpr(TOPParser::IndexExprContext *ctx) override;
+  Any visitSliceExpr(TOPParser::SliceExprContext *ctx) override;
+  Any visitLengthExpr(TOPParser::LengthExprContext *ctx) override;
+  Any visitLambdaExpr(TOPParser::LambdaExprContext *ctx) override;
+  Any visitForRangeStmt(TOPParser::ForRangeStmtContext *ctx) override;
+  Any visitForEachStmt(TOPParser::ForEachStmtContext *ctx) override;
   Any visitIfStmt(TOPParser::IfStmtContext *ctx) override;
   Any visitOutputStmt(TOPParser::OutputStmtContext *ctx) override;
   Any visitErrorStmt(TOPParser::ErrorStmtContext *ctx) override;

@@ -55,6 +55,18 @@ target_sources(
           ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTReturnStmt.h
           ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTSeqExpr.cpp
           ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTSeqExpr.h
+          ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTSeqIndexExpr.cpp
+          ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTSeqIndexExpr.h
+          ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTSeqSliceExpr.cpp
+          ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTSeqSliceExpr.h
+          ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTSeqLengthExpr.cpp
+          ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTSeqLengthExpr.h
+          ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTLambdaExpr.cpp
+          ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTLambdaExpr.h
+          ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTForRangeStmt.cpp
+          ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTForRangeStmt.h
+          ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTForEachStmt.cpp
+          ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTForEachStmt.h
           ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTStmt.h
           ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTSumTypeDecl.cpp
           ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTSumTypeDecl.h
