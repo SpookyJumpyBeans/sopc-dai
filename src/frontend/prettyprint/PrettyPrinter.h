@@ -61,6 +61,26 @@ public:
   virtual bool visit(ASTDestroyStmt *element) override;
   virtual void endVisit(ASTDestroyStmt *element) override;
 
+  // SOP front end: sequences, slices, lambdas, iteration
+  virtual void endVisit(ASTSeqExpr *element) override;
+  virtual void endVisit(ASTSeqIndexExpr *element) override;
+  virtual void endVisit(ASTSeqSliceExpr *element) override;
+  virtual void endVisit(ASTSeqLengthExpr *element) override;
+  virtual void endVisit(ASTLambdaExpr *element) override;
+  virtual bool visit(ASTForRangeStmt *element) override;
+  virtual void endVisit(ASTForRangeStmt *element) override;
+  virtual bool visit(ASTForEachStmt *element) override;
+  virtual void endVisit(ASTForEachStmt *element) override;
+
+  /*! rief Print any subtree to a string.
+   *
+   * Symbol reporting designates a lambda by its normalized source text, which
+   * means the printer's spacing, not a node's own print() -- ASTBinaryExpr
+   * prints itself without spaces, so a node-level print would give (a+b)
+   * where --psym must show (a + b).
+   */
+  static std::string toSource(ASTNode *n);
+
 private:
   std::string indent() const;
   int indentLevel = 0;

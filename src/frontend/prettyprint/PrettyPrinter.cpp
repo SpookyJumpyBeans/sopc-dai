@@ -351,3 +351,123 @@ void PrettyPrinter::endVisit(ASTDestroyStmt *element) {
   visitResults.push_back(indent() + "/* destroy " + element->getVar()->getName() + " */");
 }
 
+// ---------------------------------------------------------------------------
+// SOP front end: sequences, slices, lambdas, iteration
+//
+// No alternative here adds parentheses of its own. ASTBinaryExpr already
+// prints itself as "(a + b)", so an element, index, bound or lambda body that
+// is a binary expression arrives already parenthesized, and one that is not
+// needs none. That is what makes [1, (2 * 2), 3], s[(i + 1)] and
+// (x) => (x + 1) fall out without a precedence table, and what makes
+// #(s[1:3]) print as #s[1:3].
+// ---------------------------------------------------------------------------
+
+std::string PrettyPrinter::toSource(ASTNode *n) {
+  std::ostringstream discard;
+  PrettyPrinter visitor(discard, ' ', 2);
+  n->accept(&visitor);
+  return visitor.visitResults.empty() ? "" : visitor.visitResults.back();
+}
+
+void PrettyPrinter::endVisit(ASTSeqExpr *element) {
+  auto elementsString =
+      joinWithDelim(visitResults, ", ", element->getElements().size(), 1);
+  visitResults.push_back("[" + elementsString + "]");
+}
+
+void PrettyPrinter::endVisit(ASTSeqIndexExpr *element) {
+  std::string indexString = visitResults.back();
+  visitResults.pop_back();
+  std::string seqString = visitResults.back();
+  visitResults.pop_back();
+  visitResults.push_back(seqString + "[" + indexString + "]");
+}
+
+void PrettyPrinter::endVisit(ASTSeqSliceExpr *element) {
+  // Only the bounds that were written were traversed, so only those are on
+  // the stack. Popping in reverse order of traversal: upper, lower, sequence.
+  std::string upperString;
+  if (element->hasUpper()) {
+    upperString = visitResults.back();
+    visitResults.pop_back();
+  }
+  std::string lowerString;
+  if (element->hasLower()) {
+    lowerString = visitResults.back();
+    visitResults.pop_back();
+  }
+  std::string seqString = visitResults.back();
+  visitResults.pop_back();
+
+  visitResults.push_back(seqString + "[" + lowerString + ":" + upperString +
+                         "]");
+}
+
+void PrettyPrinter::endVisit(ASTSeqLengthExpr *element) {
+  std::string operandString = visitResults.back();
+  visitResults.pop_back();
+  visitResults.push_back("#" + operandString);
+}
+
+void PrettyPrinter::endVisit(ASTLambdaExpr *element) {
+  std::string bodyString = visitResults.back();
+  visitResults.pop_back();
+  auto paramsString =
+      joinWithDelim(visitResults, ", ", element->getParams().size(), 1);
+  visitResults.push_back("(" + paramsString + ") => " + bodyString);
+}
+
+/*
+ * As with while, the body is indented but the header is not. Expressions never
+ * indent, so incrementing on the way in and decrementing before the header is
+ * assembled gives the same layout TOP's loops use.
+ */
+bool PrettyPrinter::visit(ASTForRangeStmt *element) {
+  indentLevel++;
+  return true;
+}
+
+void PrettyPrinter::endVisit(ASTForRangeStmt *element) {
+  std::string bodyString = visitResults.back();
+  visitResults.pop_back();
+  std::string stepString;
+  if (element->hasStep()) {
+    stepString = visitResults.back();
+    visitResults.pop_back();
+  }
+  std::string upperString = visitResults.back();
+  visitResults.pop_back();
+  std::string lowerString = visitResults.back();
+  visitResults.pop_back();
+  std::string binderString = visitResults.back();
+  visitResults.pop_back();
+
+  indentLevel--;
+
+  std::string header = indent() + "for (" + binderString + " : " + lowerString +
+                       " .. " + upperString;
+  if (element->hasStep())
+    header += " by " + stepString;
+  header += ")\n";
+
+  visitResults.push_back(header + bodyString);
+}
+
+bool PrettyPrinter::visit(ASTForEachStmt *element) {
+  indentLevel++;
+  return true;
+}
+
+void PrettyPrinter::endVisit(ASTForEachStmt *element) {
+  std::string bodyString = visitResults.back();
+  visitResults.pop_back();
+  std::string subjectString = visitResults.back();
+  visitResults.pop_back();
+  std::string binderString = visitResults.back();
+  visitResults.pop_back();
+
+  indentLevel--;
+
+  visitResults.push_back(indent() + "for (" + binderString + " : " +
+                         subjectString + ")\n" + bodyString);
+}
