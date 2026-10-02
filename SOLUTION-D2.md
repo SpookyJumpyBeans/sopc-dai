@@ -247,3 +247,51 @@ visitors, each with a test asserting the traversal order for every combination
 of present bounds — whereas a synthesised bound is a wrong claim about the
 language embedded in the tree, and it would have been found in Deliverable 3,
 not here.
+
+---
+
+## Validation
+
+Unit tests: **212 frontend cases / 404 assertions**, **218 semantic cases / 522
+assertions**, all passing. TOP's own suites are unchanged, which is **R0.4**.
+
+Line coverage of the new and modified files, from `bin/gencov.sh`:
+
+| File | Lines | Covered |
+|---|---:|---:|
+| `ASTSeqIndexExpr.cpp` | 16 | 100.0% |
+| `ASTSeqSliceExpr.cpp` | 28 | 100.0% |
+| `ASTSeqLengthExpr.cpp` | 14 | 100.0% |
+| `ASTForRangeStmt.cpp` | 28 | 100.0% |
+| `ASTForEachStmt.cpp` | 19 | 100.0% |
+| `CheckAssignable.cpp` | 38 | 100.0% |
+| `ASTBuilder.cpp` | 460 | 99.6% |
+| `ASTSeqExpr.cpp` | 30 | 96.7% |
+| `SymbolTable.cpp` | 119 | 95.0% |
+| `ASTLambdaExpr.cpp` | 32 | 93.8% |
+| `BorrowChecker.cpp` | 321 | 92.2% |
+| `ASTVisualizer.cpp` | 275 | 90.5% |
+| `LocalNameCollector.cpp` | 91 | 82.4% |
+| `PrettyPrinter.cpp` | 306 | 72.2% |
+
+Whole project: 88.0% of lines, 89.4% of functions.
+
+The two lowest figures are mostly pre-existing TOP code in large shared files —
+`PrettyPrinter.cpp` prints every TOP construct, not only the seven added here —
+rather than untested new code. Every new node file is at or above 93.8%, and the
+weeding check that implements the rule this deliverable turns on is at 100%.
+
+### Reproducing the coverage run
+
+`bin/gencov.sh` finds its gcov reader by looking for `llvm-cov` on `PATH` or in
+a Homebrew prefix. On a Linux box with versioned LLVM binaries there is only
+`llvm-cov-22`, so the wrapper execs an empty string and every capture fails with
+a permission error. The wrapper already accepts an override, so:
+
+```sh
+LLVM_COV=/usr/lib/llvm-22/bin/llvm-cov sh bin/gencov.sh
+```
+
+Stale `.gcda` files from an earlier build of different code also break both
+coverage capture and CTest's test discovery, with errors about mismatched
+counter counts. `find build -name '*.gcda' -delete` before rebuilding.
