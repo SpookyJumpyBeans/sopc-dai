@@ -7,6 +7,8 @@ target_sources(
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/SymbolTableTest.cpp
           ${CMAKE_CURRENT_SOURCE_DIR}/LocalNameCollectorTest.cpp
           ${CMAKE_CURRENT_SOURCE_DIR}/CheckAssignableTest.cpp
+          ${CMAKE_CURRENT_SOURCE_DIR}/SOPSymbolTest.cpp
+          ${CMAKE_CURRENT_SOURCE_DIR}/SOPWeedingTest.cpp
           ${CMAKE_CURRENT_SOURCE_DIR}/SumTypeWeedingTest.cpp
           ${CMAKE_CURRENT_SOURCE_DIR}/OwnershipClassifierTest.cpp
           ${CMAKE_CURRENT_SOURCE_DIR}/MoveAnalysisTest.cpp

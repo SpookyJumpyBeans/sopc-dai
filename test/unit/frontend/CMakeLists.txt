@@ -5,6 +5,8 @@ target_sources(
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/TOPParserTest.cpp
           ${CMAKE_CURRENT_SOURCE_DIR}/SOPParserTest.cpp
           ${CMAKE_CURRENT_SOURCE_DIR}/SOPASTTest.cpp
+          ${CMAKE_CURRENT_SOURCE_DIR}/SOPPrinterTest.cpp
+          ${CMAKE_CURRENT_SOURCE_DIR}/SOPVisualizerTest.cpp
           ${CMAKE_CURRENT_SOURCE_DIR}/ASTBuilderTest.cpp
           ${CMAKE_CURRENT_SOURCE_DIR}/ASTPrinterTest.cpp
           ${CMAKE_CURRENT_SOURCE_DIR}/ASTVisualizerTest.cpp
