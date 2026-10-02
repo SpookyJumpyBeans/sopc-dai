@@ -1,27 +1,48 @@
-// Requirement coverage: R0.1, R0.2
+// Requirement coverage: D2 R0.1, R0.2, R0.3
 //
-// This program parses and is meant to FAIL later semantic analysis.  Every
-// line below is syntactically well formed; none of it is meaningful.  It is
-// the concrete evidence for the deliverable's separation of concerns: the
-// parser's contract is shape, not meaning.
+// Builds an AST, prints, and passes symbol processing and weeding -- and
+// should be rejected by Deliverable 3.  That gap is the point of this
+// program: the front end guarantees structure and names, not meaning.
 //
-//   n = 3; n[0]      indexes an integer               -- Deliverable 3 (types)
-//   #f               takes the length of a function   -- Deliverable 3 (types)
-//   for (e : &7)     borrows and iterates a literal   -- Deliverable 3 (types,
-//                                                        ownership)
-//   s[5:1]           slice bounds are reversed        -- not checked at all
-//   (x) => y         body references a free name      -- Deliverable 2 (symbols)
+// Deliverable 1's version of this file also contained two errors that belong
+// to *this* phase -- a lambda body naming an undeclared `y`, and `&7`
+// borrowing something that is not an l-value.  Those were fair game when the
+// contract was parsing alone; now that symbols and weeding run they are
+// front-end errors, so they have been replaced by faults that genuinely
+// belong to a later phase.
+//
+// Every line here is well formed for the front end: every name used is
+// declared, every borrow target is an l-value sitting in a legal borrow
+// position, and every expression has a shape the AST records and the printer
+// reproduces.  And each asks a question only a solved type can answer:
+//
+//   #f        takes the length of a lambda rather than a sequence
+//   s + 1     adds an integer to a sequence
+//   n[0]      indexes an integer
+//   for (e : n)  iterates something that is not a sequence
+//   s[5:1]    has its bounds reversed, which R0.3 says is not checked here
 main() {
-  var n, f, s, e, bad, rev, free;
-  n = 3;
-  bad = n[0];
-  f = (x) => x;
-  rev = #f;
+  var s, n, f, len, sum, bad, e;
   s = [1, 2, 3];
-  rev = s[5:1];
-  free = (x) => y;
-  for (e : &7) {
+  n = 7;
+  f = (x) => x + 1;
+
+  // Length of a function value: structurally fine, ill typed.
+  len = #f;
+
+  // Sequence plus integer: structurally fine, ill typed.
+  sum = s + 1;
+
+  // Indexing an integer: structurally fine, ill typed.
+  bad = n[0];
+
+  // Reversed slice bounds: deliberately not checked by the front end.
+  bad = s[5:1];
+
+  // Iterating a non-sequence: structurally fine, ill typed.
+  for (e : n) {
     bad = e;
   }
+
   return 0;
 }
