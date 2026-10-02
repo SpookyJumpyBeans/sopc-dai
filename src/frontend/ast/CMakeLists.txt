@@ -53,6 +53,8 @@ target_sources(
           ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTBorrowExpr.h
           ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTReturnStmt.cpp
           ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTReturnStmt.h
+          ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTSeqExpr.cpp
+          ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTSeqExpr.h
           ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTStmt.h
           ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTSumTypeDecl.cpp
           ${CMAKE_CURRENT_SOURCE_DIR}/treetypes/ASTSumTypeDecl.h

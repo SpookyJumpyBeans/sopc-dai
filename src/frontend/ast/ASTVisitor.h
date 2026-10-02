@@ -63,6 +63,11 @@ public:
   virtual bool visit(ASTDestroyStmt *element) { return true; }
   virtual void endVisit(ASTDestroyStmt *element) {}
 
+  // SOP extensions: sequences, slices, lambdas, iteration
+
+  virtual bool visit(ASTSeqExpr *element) { return true; }
+  virtual void endVisit(ASTSeqExpr *element) {}
+
   // TOP extensions relative to TIP
 
   virtual bool visit(ASTSumCtorExpr *element) { return true; }

@@ -33,6 +33,7 @@
 #include "ASTProgram.h"
 #include "ASTBorrowExpr.h"
 #include "ASTReturnStmt.h"
+#include "ASTSeqExpr.h"
 #include "ASTStmt.h"
 #include "ASTSumCtorExpr.h"
 #include "ASTSumTypeDecl.h"
