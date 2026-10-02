@@ -19,16 +19,22 @@ class SymbolTable {
   // TOP extensions: sum types and constructors
   std::map<std::string, ASTSumTypeDecl *> typeNames;
   std::map<std::string, ASTSumVariant *> constructorNames;
+  /* SOP: each lambda's parameters, keyed by the lambda's designation --
+   * its normalized source text and position. A lambda is not a function
+   * and its parameters are not locals of the enclosing function, so they
+   * are held separately from both maps above. */
+  std::map<std::string, std::map<std::string, ASTDeclNode *>> lambdaParams;
 
 public:
   SymbolTable(
       std::map<std::string, std::pair<ASTDeclNode *, bool>> fMap,
       std::map<ASTDeclNode *, std::map<std::string, ASTDeclNode *>> lMap,
       std::map<std::string, ASTSumTypeDecl *> tMap = {},
-      std::map<std::string, ASTSumVariant *> cMap = {})
+      std::map<std::string, ASTSumVariant *> cMap = {},
+      std::map<std::string, std::map<std::string, ASTDeclNode *>> lamMap = {})
       : functionNames(std::move(fMap)), localNames(std::move(lMap)),
-        typeNames(std::move(tMap)),
-        constructorNames(std::move(cMap)) {}
+        typeNames(std::move(tMap)), constructorNames(std::move(cMap)),
+        lambdaParams(std::move(lamMap)) {}
 
   /*! \brief Return the declaration node for a given function name.
    * \param s The Function name
@@ -78,6 +84,18 @@ public:
   /*! \brief Return all declared sum type names.
    */
   std::vector<std::string> getSumTypes();
+
+  /*! rief Return the designations of every lambda in the program.
+   *
+   * A designation is the lambda's normalized source text and position,
+   * which is how --psym names it: a lambda has no name of its own.
+   */
+  std::vector<std::string> getLambdas();
+
+  /*! rief Return the parameter declarations of one lambda.
+   * \param designation The designation, as getLambdas reports it.
+   */
+  std::vector<ASTDeclNode *> getLambdaParams(std::string designation);
 
   /*! \brief Return the sum type declaration that owns the given constructor tag.
    * \param tag The constructor name.

@@ -9,7 +9,10 @@
 std::shared_ptr<SymbolTable> SymbolTable::build(ASTProgram *p) {
   SEMANTIC_LOG(1, "symbol-table") << "start";
   auto fMap = FunctionNameCollector::build(p);
-  auto lMap = LocalNameCollector::build(p, fMap);
+  LocalNameCollector localCollector(fMap);
+  p->accept(&localCollector);
+  auto lMap = localCollector.lMap;
+  auto lamMap = localCollector.lambdaMap;
   auto [tMap, cMap] = TypeNameCollector::build(p);
   std::size_t localCount = 0;
   for (const auto &scope : lMap) {
@@ -17,8 +20,9 @@ std::shared_ptr<SymbolTable> SymbolTable::build(ASTProgram *p) {
   }
   SEMANTIC_LOG(1, "symbol-table")
       << "complete functions=" << fMap.size() << " locals=" << localCount
-      << " types=" << tMap.size() << " constructors=" << cMap.size();
-  return std::make_shared<SymbolTable>(fMap, lMap, tMap, cMap);
+      << " types=" << tMap.size() << " constructors=" << cMap.size()
+      << " lambdas=" << lamMap.size();
+  return std::make_shared<SymbolTable>(fMap, lMap, tMap, cMap, lamMap);
 }
 
 ASTDeclNode *SymbolTable::getFunction(std::string s) {
@@ -97,6 +101,24 @@ ASTSumTypeDecl *SymbolTable::getConstructorOwner(std::string tag) {
   return nullptr;
 }
 
+std::vector<std::string> SymbolTable::getLambdas() {
+  std::vector<std::string> designations;
+  for (const auto &e : lambdaParams)
+    designations.push_back(e.first);
+  return designations;
+}
+
+std::vector<ASTDeclNode *>
+SymbolTable::getLambdaParams(std::string designation) {
+  std::vector<ASTDeclNode *> params;
+  auto lambda = lambdaParams.find(designation);
+  if (lambda == lambdaParams.end())
+    return params;
+  for (const auto &p : lambda->second)
+    params.push_back(p.second);
+  return params;
+}
+
 void SymbolTable::print(std::ostream &s) {
   s << "Functions : {";
   const char *sep = "";
@@ -106,11 +128,33 @@ void SymbolTable::print(std::ostream &s) {
   }
   s << "}\n";
 
+  // A lambda is reported separately from functions: it has no name, it is an
+  // expression, and its parameters are not locals of any function.
+  if (!lambdaParams.empty()) {
+    s << "Lambdas : {";
+    sep = "";
+    for (const auto &lambda : lambdaParams) {
+      s << sep << lambda.first;
+      sep = ", ";
+    }
+    s << "}\n";
+  }
+
   for (const auto &f : localNames) {
     s << "Locals for function " + f.first->getName() + " : {";
     sep = "";
     for (const auto &l : f.second) {
       s << sep << l.first;
+      sep = ", ";
+    }
+    s << "}\n";
+  }
+
+  for (const auto &lambda : lambdaParams) {
+    s << "Params for lambda " + lambda.first + " : {";
+    sep = "";
+    for (const auto &p : lambda.second) {
+      s << sep << p.first;
       sep = ", ";
     }
     s << "}\n";
