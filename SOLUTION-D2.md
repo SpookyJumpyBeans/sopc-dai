@@ -276,10 +276,35 @@ Line coverage of the new and modified files, from `bin/gencov.sh`:
 
 Whole project: 88.0% of lines, 89.4% of functions.
 
-The two lowest figures are mostly pre-existing TOP code in large shared files —
-`PrettyPrinter.cpp` prints every TOP construct, not only the seven added here —
-rather than untested new code. Every new node file is at or above 93.8%, and the
-weeding check that implements the rule this deliverable turns on is at 100%.
+Every new node file is at or above 93.8%, and the weeding check that implements
+the rule this deliverable turns on is at 100%.
+
+`PrettyPrinter.cpp`'s 72.2% needs explaining, and the explanation was checked
+rather than assumed. All **85** of its uncovered lines fall *before* the line
+where the SOP section begins; **none** are in the new code. They are TOP's
+algebraic-data printing, which SOP does not touch:
+
+| Uncovered in | Lines |
+|---|---:|
+| `endVisit(ASTCaseArm)` | 21 |
+| `patternToString` helper | 22 |
+| `endVisit(ASTSumCtorExpr)` | 8 |
+| `endVisit(ASTSumVariant)` | 8 |
+| `endVisit(ASTCaseStmt)` | 8 |
+| `endVisit(ASTSumTypeDecl)` | 4 |
+| `visit(ASTCaseStmt)` | 3 |
+| `visit`/`endVisit(ASTDestroyStmt)` | 5 |
+| `endVisit(ASTErrorStmt)`, `endVisit(ASTReturnStmt)` | 6 |
+
+The file reported 72.2% both before and after the SOP printer tests were added,
+which is the same fact from the other direction: the new alternatives did not
+contribute to the gap.
+
+The one place where "mostly pre-existing" turned out to be false was
+`LocalNameCollector.cpp`, where the uncovered lines included
+`LocalNameCollector::build` — a function this deliverable had orphaned, not an
+untested TOP path. It is wired back in. That is the argument for reading which
+lines are uncovered rather than only the percentage.
 
 ### Reproducing the coverage run
 
