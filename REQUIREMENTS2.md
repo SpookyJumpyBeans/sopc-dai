@@ -213,18 +213,31 @@ diagnostics and **R6.7**'s designation depend on them.
 
 **R7.1 — Assignability and borrowability are decided separately.**
 The front end asks two questions of an expression — may it be assigned to, and
-may it be borrowed — and they have different answers. They are implemented as
-two predicates, not one predicate with a mode.
+may it be borrowed — and neither answer implies the other. They are implemented
+as two predicates, not one predicate with a mode, because neither set of
+expressions contains the other:
+
+| | assignable | borrowable |
+|---|---|---|
+| `x` | yes | yes |
+| `*p` | yes | **no** |
+| `s[i]` | **no** | yes |
+| `#s`, `s[i:j]`, `[1,2]` | no | no |
+
+The `*p` row predates SOP: TOP already rejected `&(*p)` while accepting
+`*p = e`. The `s[i]` row is what SOP adds, in the opposite direction. A single
+predicate could not express either row, let alone both.
 
 **R7.2 — Assignment l-values are variables and dereferences only.**
 `x = e` and `*p = e` are accepted. Rejected, each as
 `Assignment error on line L: <expr> not an l-value`: `s[i] = x`, `#s = x`,
 `s[1:3] = x`, `[1,2] = x`.
 
-**R7.3 — A sequence element is a legal borrow target.**
+**R7.3 — A sequence element is a legal borrow target; a dereference is not.**
 `&s[i]` is accepted, so an element may be read (`x = s[i]`) or borrowed and
 mutated through the borrow, even though it may not be assigned directly
-(**R7.2**).
+(**R7.2**). `&(*p)` stays rejected, as before SOP: it would re-borrow what `p`
+already refers to, adding nothing.
 
 **R7.4 — Length, slices, and sequence literals are not borrow targets.**
 Rejected, each as `Address of error on line L: <expr> not an l-value`: `&#s`,
@@ -242,6 +255,15 @@ wait for Deliverable 3. By contrast, whether the thing borrowed is `own&` or
 `borrow&` is a read-off of the inferred mode and is therefore not a question
 this phase can ask (**R0.2**).
 
-**R7.5 — Weeding does not check what a borrow is later used for.**
+**R7.5 — Borrowed iteration is a legal borrow position.**
+Before SOP a borrow could appear only as an immediate function argument, and
+anything else was rejected as a position error. `for (e : &s)` is the second
+position where lending is the whole point, so the subject of a sequence loop
+joins call arguments as an approved position. Storing a borrow in a variable
+stays rejected. Like **R7.1**, this is decided from the node and its parent.
+
+**R7.6 — Weeding does not check what a borrow is later used for.**
 Whether a borrow outlives its referent, aliases another, or appears where a
-value is required is Deliverable 3's concern.
+value is required is Deliverable 3's concern. In particular, whether the
+subject of `for (e : &s)` really owns a sequence is read off a solved type and
+is not asked here.

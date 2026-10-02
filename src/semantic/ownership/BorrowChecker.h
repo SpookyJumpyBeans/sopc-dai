@@ -109,6 +109,10 @@ private:
   bool visit(ASTOutputStmt *element) override;
   bool visit(ASTErrorStmt *element) override;
   bool visit(ASTReturnStmt *element) override;
+  /* SOP: borrowed iteration is a second legal borrow position.
+   * for (e : &s) lends the sequence to the loop, so the subject is
+   * approved here the way a call argument is approved above. */
+  bool visit(ASTForEachStmt *element) override;
   void endVisit(ASTBorrowExpr *element) override;
 
   static void addProvenance(std::vector<BorrowProvenanceEvent> &events,

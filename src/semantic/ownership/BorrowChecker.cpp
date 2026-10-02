@@ -121,6 +121,21 @@ bool BorrowChecker::visit(ASTReturnStmt *element) {
   return true;
 }
 
+/* Borrowed iteration: for (e : &s).
+ *
+ * Before SOP a borrow could only be a call argument. Iterating a borrowed
+ * sequence is the second position where lending is the point, so the subject
+ * is approved on the way in, exactly as a direct call actual is. Whether the
+ * subject actually owns a sequence is a question about its mode, read off a
+ * solved type, and so is not asked here.
+ */
+bool BorrowChecker::visit(ASTForEachStmt *element) {
+  if (auto *borrow = dynamic_cast<ASTBorrowExpr *>(element->getSubject())) {
+    approvedBorrows.insert(borrow);
+  }
+  return true;
+}
+
 void BorrowChecker::endVisit(ASTBorrowExpr *element) {
   bool approved = approvedBorrows.count(element) > 0;
   trace.push_back(
