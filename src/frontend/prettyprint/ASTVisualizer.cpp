@@ -63,6 +63,21 @@ std::string nodeLabel(ASTNode *node) {
     return "ErrorStmt";
   if (dynamic_cast<ASTDestroyStmt *>(node))
     return "DestroyStmt";
+  // SOP front end
+  if (dynamic_cast<ASTSeqExpr *>(node))
+    return "SeqExpr: " + render(*node);
+  if (dynamic_cast<ASTSeqIndexExpr *>(node))
+    return "SeqIndexExpr: " + render(*node);
+  if (dynamic_cast<ASTSeqSliceExpr *>(node))
+    return "SeqSliceExpr: " + render(*node);
+  if (dynamic_cast<ASTSeqLengthExpr *>(node))
+    return "SeqLengthExpr: " + render(*node);
+  if (dynamic_cast<ASTLambdaExpr *>(node))
+    return "LambdaExpr: " + render(*node);
+  if (dynamic_cast<ASTForRangeStmt *>(node))
+    return "ForRangeStmt";
+  if (dynamic_cast<ASTForEachStmt *>(node))
+    return "ForEachStmt";
   return "ASTNode: " + render(*node);
 }
 
@@ -115,6 +130,50 @@ std::string childRole(ASTNode *parent, std::size_t index) {
     return "reference";
   if (dynamic_cast<ASTWhileStmt *>(parent))
     return index == 0 ? "condition" : "body";
+  // SOP front end. The slice and range-loop roles are computed from which
+  // optional children are actually present, since an absent bound or step is
+  // not in getChildren() at all.
+  if (dynamic_cast<ASTSeqExpr *>(parent))
+    return indexedRole("element", index);
+  if (dynamic_cast<ASTSeqIndexExpr *>(parent))
+    return index == 0 ? "sequence" : "index";
+  if (auto *slice = dynamic_cast<ASTSeqSliceExpr *>(parent)) {
+    if (index == 0)
+      return "sequence";
+    if (index == 1)
+      return slice->hasLower() ? "lower" : "upper";
+    return "upper";
+  }
+  if (dynamic_cast<ASTSeqLengthExpr *>(parent))
+    return "operand";
+  if (auto *lambda = dynamic_cast<ASTLambdaExpr *>(parent)) {
+    const auto parameterCount = lambda->getParams().size();
+    return index < parameterCount ? indexedRole("parameter", index) : "body";
+  }
+  if (auto *range = dynamic_cast<ASTForRangeStmt *>(parent)) {
+    switch (index) {
+    case 0:
+      return "binder";
+    case 1:
+      return "lower";
+    case 2:
+      return "upper";
+    case 3:
+      return range->hasStep() ? "step" : "body";
+    default:
+      return "body";
+    }
+  }
+  if (dynamic_cast<ASTForEachStmt *>(parent)) {
+    switch (index) {
+    case 0:
+      return "binder";
+    case 1:
+      return "subject";
+    default:
+      return "body";
+    }
+  }
   if (dynamic_cast<ASTIfStmt *>(parent)) {
     if (index == 0)
       return "condition";

@@ -68,23 +68,35 @@ TEST_CASE("SOP Visualizer: a dot graph is produced for nested constructs",
   REQUIRE_FALSE(graph.empty());
 }
 
-TEST_CASE("SOP Visualizer: every new construct appears in the graph",
+TEST_CASE("SOP Visualizer: every new construct gets its own node label",
+          "[SOP Visualizer]") {
+  // The ascii tree labels nodes by type; the dot graph labels them by printed
+  // form, so the type names are asserted against the ascii output.
+  auto ascii = asciiFor(NESTED);
+
+  for (const char *label : {"SeqExpr", "SeqSliceExpr", "SeqLengthExpr",
+                            "LambdaExpr", "ForRangeStmt", "ForEachStmt"}) {
+    REQUIRE_THAT(ascii, Catch::Matchers::ContainsSubstring(label));
+  }
+}
+
+TEST_CASE("SOP Visualizer: the dot graph carries each construct's printed form",
           "[SOP Visualizer]") {
   auto graph = graphFor(NESTED);
 
-  // The visualizer labels nodes with their printed form, so each construct is
-  // identifiable by the text it prints.
-  SECTION("sequence literal") {
-    REQUIRE_THAT(graph, Catch::Matchers::ContainsSubstring("["));
+  REQUIRE_THAT(graph, Catch::Matchers::ContainsSubstring("digraph"));
+  for (const char *text : {"=>", "#s[lo:]", "for (e : &s)"}) {
+    REQUIRE_THAT(graph, Catch::Matchers::ContainsSubstring(text));
   }
-  SECTION("length") {
-    REQUIRE_THAT(graph, Catch::Matchers::ContainsSubstring("#"));
-  }
-  SECTION("lambda") {
-    REQUIRE_THAT(graph, Catch::Matchers::ContainsSubstring("=>"));
-  }
-  SECTION("loops") {
-    REQUIRE_THAT(graph, Catch::Matchers::ContainsSubstring("for"));
+}
+
+TEST_CASE("SOP Visualizer: child edges are named by role", "[SOP Visualizer]") {
+  auto ascii = asciiFor(NESTED);
+
+  for (const char *role : {"element[0]", "parameter[0]", "body", "binder",
+                           "lower", "upper", "step", "subject", "operand",
+                           "sequence"}) {
+    REQUIRE_THAT(ascii, Catch::Matchers::ContainsSubstring(role));
   }
 }
 
@@ -93,8 +105,54 @@ TEST_CASE("SOP Visualizer: an ascii tree is produced for nested constructs",
   auto ascii = asciiFor(NESTED);
 
   REQUIRE_FALSE(ascii.empty());
-  REQUIRE_THAT(ascii, Catch::Matchers::ContainsSubstring("=>"));
-  REQUIRE_THAT(ascii, Catch::Matchers::ContainsSubstring("for"));
+  REQUIRE_THAT(ascii, Catch::Matchers::ContainsSubstring("LambdaExpr"));
+  REQUIRE_THAT(ascii, Catch::Matchers::ContainsSubstring("ForRangeStmt"));
+  REQUIRE_THAT(ascii, Catch::Matchers::ContainsSubstring("ForEachStmt"));
+}
+
+TEST_CASE("SOP Visualizer: a loop binder renders as a use, not a declaration",
+          "[SOP Visualizer]") {
+  // R6.5 made visible in the tree: the binder edge leads to a VariableExpr,
+  // while a lambda's parameter edge leads to a Declaration.
+  auto ascii = asciiFor(NESTED);
+
+  REQUIRE_THAT(ascii, Catch::Matchers::ContainsSubstring(
+                          "binder: VariableExpr: i"));
+  REQUIRE_THAT(ascii, Catch::Matchers::ContainsSubstring(
+                          "parameter[0]: Declaration: a"));
+}
+
+TEST_CASE("SOP Visualizer: an absent slice bound has no edge at all",
+          "[SOP Visualizer]") {
+  // R3.2: s[lo:] shows sequence and lower, and no upper edge. The surviving
+  // bound is labelled lower, which the role lookup must infer from hasLower()
+  // because the child index alone cannot say which bound it is.
+  auto ascii = asciiFor(
+      "main() { var s, x, lo; s = [1]; lo = 0; x = s[lo:]; return 0; }");
+
+  REQUIRE_THAT(ascii, Catch::Matchers::ContainsSubstring("SeqSliceExpr"));
+  REQUIRE_THAT(ascii, Catch::Matchers::ContainsSubstring("lower:"));
+  REQUIRE_THAT(ascii, !Catch::Matchers::ContainsSubstring("upper:"));
+}
+
+TEST_CASE("SOP Visualizer: a slice with only an upper bound labels it upper",
+          "[SOP Visualizer]") {
+  auto ascii = asciiFor(
+      "main() { var s, x, hi; s = [1]; hi = 1; x = s[:hi]; return 0; }");
+
+  REQUIRE_THAT(ascii, Catch::Matchers::ContainsSubstring("upper:"));
+  REQUIRE_THAT(ascii, !Catch::Matchers::ContainsSubstring("lower:"));
+}
+
+TEST_CASE("SOP Visualizer: a range loop without a step labels body correctly",
+          "[SOP Visualizer]") {
+  // The fourth child is the body when no step was written, so the role lookup
+  // must consult hasStep() rather than the index.
+  auto ascii = asciiFor(
+      "main() { var i, x, lo, hi; for (i : lo .. hi) { x = i; } return 0; }");
+
+  REQUIRE_THAT(ascii, Catch::Matchers::ContainsSubstring("body: BlockStmt"));
+  REQUIRE_THAT(ascii, !Catch::Matchers::ContainsSubstring("step:"));
 }
 
 TEST_CASE("SOP Visualizer: a slice with a missing bound renders",
