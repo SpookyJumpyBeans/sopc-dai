@@ -405,7 +405,7 @@ TEST_CASE("SOP D3: R5.3 a for loop takes a while's two CFG edges",
 // R6 Borrowed iteration
 // ===========================================================================
 
-TEST_CASE("SOP D3: R6.1 iterating a borrowed Copy sequence binds the element",
+TEST_CASE("SOP D3: R6.5 a borrowed Copy sequence binds the element and survives the loop",
           "[SOP][D3][types]") {
   auto a = analyze(R"(
     main() { var s, e, acc; s = [1, 2, 3]; acc = 0;
@@ -428,7 +428,7 @@ TEST_CASE("SOP D3: R6.2 iterating owned elements binds a borrow of each",
   REQUIRE(classOf(a, "main", "e") == "Copy");
 }
 
-TEST_CASE("SOP D3: R6.3 only a borrowed sequence is iterated",
+TEST_CASE("SOP D3: R6.1 only a borrowed sequence is iterated",
           "[SOP][D3][types]") {
   rejected(R"(
     main() { var s, e, acc; s = [1, 2]; acc = 0;
@@ -436,7 +436,7 @@ TEST_CASE("SOP D3: R6.3 only a borrowed sequence is iterated",
   )", "Cannot unify Seq(");
 }
 
-TEST_CASE("SOP D3: R6.4 a borrowed formal is iterated without another &",
+TEST_CASE("SOP D3: R6.1 a borrowed formal is iterated without another &",
           "[SOP][D3][types]") {
   auto a = analyze(R"(
     total(q) { var e, acc; acc = 0; for (e : q) { acc = acc + e; } return acc; }
@@ -449,14 +449,14 @@ TEST_CASE("SOP D3: R6.4 a borrowed formal is iterated without another &",
   REQUIRE(destroys(a, "total") == 0);
 }
 
-TEST_CASE("SOP D3: R6.5 the owner may not be moved while the loop borrows it",
+TEST_CASE("SOP D3: R6.4 the owner may not be moved while the loop borrows it",
           "[SOP][D3][moves]") {
   rejected(R"(
     main() { var s, e, t; s = [1, 2]; for (e : &s) { t = s; } return 0; }
   )", "is moved while the loop borrows it");
 }
 
-TEST_CASE("SOP D3: R6.6 a borrowed binder may be passed on but not stored",
+TEST_CASE("SOP D3: R6.3 a borrowed binder may be passed on but not stored",
           "[SOP][D3][borrows]") {
   rejected(R"(
     main() { var s, e, keep; s = [alloc 1]; for (e : &s) { keep = e; } return 0; }
@@ -467,14 +467,14 @@ TEST_CASE("SOP D3: R6.6 a borrowed binder may be passed on but not stored",
   )", "cannot be moved out");
 }
 
-TEST_CASE("SOP D3: R6.6 a Copy binder may be stored", "[SOP][D3][borrows]") {
+TEST_CASE("SOP D3: R6.3 a Copy binder may be stored", "[SOP][D3][borrows]") {
   accepted(R"(
     main() { var s, e, keep; s = [1, 2]; keep = 0; for (e : &s) { keep = e; }
       return keep; }
   )");
 }
 
-TEST_CASE("SOP D3: R6.7 a loop borrow is recorded as lasting for the loop",
+TEST_CASE("SOP D3: R6.4 a loop borrow is recorded as lasting for the loop",
           "[SOP][D3][borrows][views]") {
   analyze(R"(
     readElem(p) { return **p; }
@@ -491,7 +491,7 @@ TEST_CASE("SOP D3: R6.7 a loop borrow is recorded as lasting for the loop",
   REQUIRE(found);
 }
 
-TEST_CASE("SOP D3: R6.8 a generic by-value loop holds callers to Copy elements",
+TEST_CASE("SOP D3: R6.7 a generic by-value loop holds callers to Copy elements",
           "[SOP][D3][summaries]") {
   rejected(R"(
     count(q) { var e, n; n = 0; for (e : q) { n = n + 1; } return n; }
@@ -503,7 +503,7 @@ TEST_CASE("SOP D3: R6.8 a generic by-value loop holds callers to Copy elements",
   )");
 }
 
-TEST_CASE("SOP D3: R6.9 a loop body may not change ownership",
+TEST_CASE("SOP D3: R6.6 a loop body may not change ownership",
           "[SOP][D3][moves]") {
   rejected(R"(
     main() { var s, e, p; s = [1]; for (e : &s) { p = alloc 1; } return 0; }
@@ -717,4 +717,77 @@ TEST_CASE("SOP D3: R10.2 a TOP program types and owns exactly as before",
   )");
   REQUIRE(typeOf(a, "main", "p") == "own&int");
   REQUIRE(destroys(a, "main") == 1);
+}
+
+// ===========================================================================
+// Boundaries of the generic-element rules (R2.7, R6.7, R8.2) and lambda flow
+// ===========================================================================
+
+TEST_CASE("SOP D3: R2.7 a requirement reached through &q moves to the formal q",
+          "[SOP][D3][summaries]") {
+  // wrap lends its own formal to first, which takes an element: the decision
+  // is wrap's caller's, so it lands on wrap's formal and is judged at main.
+  accepted(R"(
+    first(p) { return (*p)[0]; }
+    wrap(q) { var x; x = first(&q); return q; }
+    main() { var s, t; s = [1, 2]; t = wrap(s); return #t; }
+  )");
+  rejected(R"(
+    first(p) { return (*p)[0]; }
+    wrap(q) { var x; x = first(&q); return q; }
+    main() { var s, t; s = [alloc 1]; t = wrap(s); return #t; }
+  )", "callee 'wrap' takes an element of formal 'q'");
+}
+
+TEST_CASE("SOP D3: R2.7 an element of a generic local cannot be judged anywhere",
+          "[SOP][D3][summaries]") {
+  // s is a local whose element type is a variable: no call can decide it.
+  rejected(R"(
+    g(v) { var s, x; s = [v]; x = s[0]; return 0; }
+    main() { return g(1); }
+  )", "cannot tell whether the elements of 's' are owned");
+  rejected(R"(
+    first(p) { return (*p)[0]; }
+    g(v) { var s, x; s = [v]; x = first(&s); return 0; }
+    main() { return g(1); }
+  )", "cannot tell whether the elements of &s are owned");
+}
+
+TEST_CASE("SOP D3: R6.7 iterating a lent owned formal needs Copy elements",
+          "[SOP][D3][summaries]") {
+  accepted(R"(
+    count(q) { var e, n; n = 0; for (e : &q) { n = n + 1; } return n; }
+    main() { var s; s = [1, 2]; return count(s); }
+  )");
+  rejected(R"(
+    count(q) { var e, n; n = 0; for (e : &q) { n = n + 1; } return n; }
+    main() { var s, n; s = [alloc 1]; n = count(s); return n; }
+  )", "owned sequence passed by value to formal 'q' of 'count'");
+}
+
+TEST_CASE("SOP D3: R6.6 another owner may move in a loop only if the body allows",
+          "[SOP][D3][moves]") {
+  // u is not the borrowed owner, so the loop borrow does not object; the
+  // loop-body rule still does (u moved, and t left owned, by one iteration).
+  rejected(R"(
+    main() { var s, u, t, e; s = [1]; u = [2];
+      for (e : &s) { t = u; } return 0; }
+  )", "borrowed loop");
+}
+
+TEST_CASE("SOP D3: R7.4 a lambda returned by a function reaches its caller's calls",
+          "[SOP][D3][callgraph]") {
+  auto a = analyze(R"(
+    mk() { var g; g = (x) => x + 1; return g; }
+    main() { var h; h = mk(); return h(1); }
+  )");
+  ASTFunction *mainFn = nullptr;
+  for (auto *f : a.ast->getFunctions()) {
+    if (f->getName() == "main") {
+      mainFn = f;
+    }
+  }
+  auto lambdas = a.analysis->getCallGraph()->getLambdaCallees(mainFn);
+  REQUIRE(lambdas.size() == 1);
+  REQUIRE(SymbolTable::designate(*lambdas.begin()) == "(x) => (x + 1) @2:22");
 }
