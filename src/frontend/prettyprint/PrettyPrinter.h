@@ -72,7 +72,7 @@ public:
   virtual bool visit(ASTForEachStmt *element) override;
   virtual void endVisit(ASTForEachStmt *element) override;
 
-  /*! rief Print any subtree to a string.
+  /*! \brief Print any subtree to a string.
    *
    * Symbol reporting designates a lambda by its normalized source text, which
    * means the printer's spacing, not a node's own print() -- ASTBinaryExpr

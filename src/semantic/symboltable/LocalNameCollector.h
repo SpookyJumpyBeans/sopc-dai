@@ -48,7 +48,7 @@ public:
   //! Each lambda's parameters, keyed by its --psym designation.
   std::map<std::string, std::map<std::string, ASTDeclNode *>> lambdaMap;
 
-  /*! rief Collect local names, and optionally each lambda's parameters.
+  /*! \brief Collect local names, and optionally each lambda's parameters.
    *
    * \param lambdaOut When non-null, receives the lambda parameter map keyed by
    * each lambda's --psym designation. The parameter is optional so callers that
