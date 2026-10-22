@@ -731,12 +731,18 @@ MoveAnalysis::joinStates(const std::vector<StateMap> &branches) {
   // Destruction is decided statically, so it may not be Owned on some
   // branches and not others. Not Owned (never assigned, or Moved) on every
   // branch is fine: there is nothing to free either way.
-  std::set<ASTDeclNode *> vars;
+  std::set<ASTDeclNode *> seen;
   for (const auto &branch : branches) {
     for (const auto &[decl, _] : branch) {
-      vars.insert(decl);
+      seen.insert(decl);
     }
   }
+  // Name order, so the variable a disagreement names does not depend on
+  // where the declarations happened to be allocated.
+  std::vector<ASTDeclNode *> vars(seen.begin(), seen.end());
+  std::sort(vars.begin(), vars.end(), [](ASTDeclNode *a, ASTDeclNode *b) {
+    return a->getName() < b->getName();
+  });
   StateMap joined;
   for (auto *decl : vars) {
     std::size_t owned = 0;
@@ -814,9 +820,16 @@ void MoveAnalysis::assertLoopInvariant(const StateMap &preState,
     auto it = m.find(d);
     return it != m.end() && it->second == OwnershipState::Owned;
   };
-  std::set<ASTDeclNode *> vars;
-  for (const auto &[decl, _] : preState) vars.insert(decl);
-  for (const auto &[decl, _] : bodyState) vars.insert(decl);
+  std::set<ASTDeclNode *> seen;
+  for (const auto &[decl, _] : preState) seen.insert(decl);
+  for (const auto &[decl, _] : bodyState) seen.insert(decl);
+  // Report in name order. A set of pointers iterates in address order, so
+  // when one body breaks the rule for two variables the diagnostic would name
+  // whichever happened to be allocated first, and differ between runs.
+  std::vector<ASTDeclNode *> vars(seen.begin(), seen.end());
+  std::sort(vars.begin(), vars.end(), [](ASTDeclNode *a, ASTDeclNode *b) {
+    return a->getName() < b->getName();
+  });
   for (auto *decl : vars) {
     bool before = lookup(preState, decl);
     bool after = lookup(bodyState, decl);

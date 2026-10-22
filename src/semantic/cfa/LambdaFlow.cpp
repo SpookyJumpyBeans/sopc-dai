@@ -106,7 +106,7 @@ public:
       for (auto *f : named->second) {
         auto formals = f->getFormals();
         if (formals.size() != actuals.size()) {
-          continue;
+          continue; // LCOV_EXCL_LINE -- CFA only reports arity-matching targets
         }
         for (std::size_t i = 0; i < actuals.size(); ++i) {
           solver.addSubseteqConstraint(canonical(actuals[i]), formals[i]);
