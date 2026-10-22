@@ -1,0 +1,16 @@
+readElem(p) { return **p; }
+size(q) { return #q; }
+total(q) { var e, acc; acc = 0; for (e : q) { acc = acc + e; } return acc; }
+apply(f, v) { return f(v); }
+main() {
+  var nums, boxes, part, e, acc, n, g;
+  nums = [1, 2, 3];
+  boxes = [alloc 10, alloc 20];
+  part = nums[0:2];
+  acc = total(&nums);
+  for (e : &boxes) { acc = acc + readElem(e); }
+  acc = acc + readElem(&boxes[0]);
+  n = size(part);
+  g = (x) => x + 1;
+  return apply(g, acc) + n + #nums;
+}
