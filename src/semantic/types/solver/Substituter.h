@@ -44,5 +44,6 @@ public:
   virtual void endVisit(TopOwningRef *element) override;
   virtual void endVisit(TopBorrowRef *element) override;
   virtual void endVisit(TopSumType *element) override;
+  virtual void endVisit(TopSeq *element) override;
   virtual void endVisit(TopVar *element) override;
 };

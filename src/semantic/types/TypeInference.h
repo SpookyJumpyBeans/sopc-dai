@@ -16,6 +16,8 @@ class ASTExpr;
  * given program.  The inferred types for names declared in the program can then
  * be accessed.
  */
+class ASTLambdaExpr;
+
 class TypeInference {
   SymbolTable *symbols;
 
@@ -23,7 +25,19 @@ class TypeInference {
   // results
   std::shared_ptr<Unifier> unifier;
 
+  // SOP: every lambda in the program, in source order, for the views.
+  std::vector<ASTLambdaExpr *> lambdas;
+
 public:
+  /*! \brief Every lambda in the program, in source order. */
+  const std::vector<ASTLambdaExpr *> &getLambdas() const { return lambdas; }
+
+  /*! \brief Reject an empty sequence literal whose element type nothing in
+   *  its function determines. Not a mismatch: no constraint contradicts, but
+   *  none decides either, so the solver accepts and this check must ask. */
+  static void checkEmptyLiteralsDetermined(ASTProgram *ast,
+                                           TypeInference *types);
+
   TypeInference(SymbolTable *s, std::shared_ptr<Unifier> u)
       : symbols(s), unifier(u) {}
 

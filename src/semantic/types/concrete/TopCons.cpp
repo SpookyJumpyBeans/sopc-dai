@@ -2,6 +2,7 @@
 #include "TopBorrowRef.h"
 #include "TopOwningRef.h"
 #include "ReferenceType.h"
+#include "TopSeq.h"
 #include "TopSumType.h"
 #include "TopTypeVisitor.h"
 
@@ -24,7 +25,7 @@ bool TopCons::doMatch(TopType const *t) const {
   // Check if they are both the same TopType subtype
     if (sameType<TopFunction>(t, this) || sameType<TopInt>(t, this) ||
       sameType<ReferenceType>(t, this) || sameType<TopOwningRef>(t, this) ||
-      sameType<TopBorrowRef>(t, this)) {
+      sameType<TopBorrowRef>(t, this) || sameType<TopSeq>(t, this)) {
     auto topCons = dynamic_cast<TopCons const *>(t);
     return topCons->arity() == arity();
   }

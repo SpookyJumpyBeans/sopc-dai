@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cassert>
 #include <unordered_set>
 #include "TypeInference.h"
@@ -5,8 +6,20 @@
 #include "ASTExpr.h"
 #include "ASTVariableExpr.h"
 #include "PolyTypeConstraintCollectVisitor.h"
+#include "ASTForEachStmt.h"
+#include "ASTLambdaExpr.h"
+#include "ASTSeqExpr.h"
+#include "ASTVisitor.h"
+#include "SemanticError.h"
+#include "TypeVars.h"
+#include "ReferenceMode.h"
+#include "ReferenceType.h"
+#include "TopBorrowRef.h"
 #include "TopMu.h"
+#include "TopOwningRef.h"
+#include "TopSeq.h"
 #include "TopSumType.h"
+#include "TypeConstraintVisitor.h"
 #include "Unifier.h"
 #include "TypeConstraint.h"
 #include "TypeConstraintCollectVisitor.h"
@@ -121,6 +134,50 @@ std::deque<ASTFunction *> topoSortNonRecursive(CallGraph *cg) {
   return topoSort(cg, nonRecursiveFuncs);
 }
 
+/* Whether a solved type owns a heap resource: a sequence, an owning reference,
+ * or a sum (always a box). This is OwnershipClassifier::classifyType's rule;
+ * it is restated here because the types library sits below the ownership
+ * passes and cannot call them. A variable, an int, a function or a borrow
+ * owns nothing. */
+static bool ownsResource(const TopType *type) {
+  if (auto *mu = dynamic_cast<const TopMu *>(type)) {
+    return ownsResource(mu->getT().get());
+  }
+  if (dynamic_cast<const TopSeq *>(type) != nullptr ||
+      dynamic_cast<const TopOwningRef *>(type) != nullptr ||
+      dynamic_cast<const TopSumType *>(type) != nullptr) {
+    return true;
+  }
+  if (auto *ref = dynamic_cast<const ReferenceType *>(type)) {
+    auto mode = std::dynamic_pointer_cast<ReferenceMode>(ref->getMode());
+    return mode != nullptr && mode->getMode() == ReferenceMode::Mode::Own;
+  }
+  return false;
+}
+
+/* Decide every deferred loop binder of one stage, in source order, against
+ * the element types solved so far: borrow&T for an element that owns, T
+ * otherwise (including a T that is still a variable; a generic body that
+ * iterates by value is then held to Copy elements at each call, by the
+ * ownership summaries). Each decision is solved before the next, since an
+ * outer loop's binder can be what an inner loop iterates. */
+static void resolveDeferredBinders(
+    Unifier &unifier,
+    const std::vector<TypeConstraintVisitor::DeferredBinder> &binders) {
+  for (const auto &deferred : binders) {
+    auto solved = unifier.inferred(deferred.element);
+    std::shared_ptr<TopType> binderType = deferred.element;
+    if (ownsResource(solved.get())) {
+      binderType = std::make_shared<TopBorrowRef>(deferred.element);
+    }
+    SEMANTIC_LOG(2, "type-inference")
+        << "loop binder line=" << deferred.loop->getLine()
+        << " element=" << *solved
+        << (ownsResource(solved.get()) ? " binder=borrow" : " binder=element");
+    unifier.unify(deferred.binder, binderType);
+  }
+}
+
 /*
  * The returned unifier accounts for all of the program that is NOT
  * handled within the elements of the unifier map, i.e., is not
@@ -157,6 +214,7 @@ std::shared_ptr<TypeInference> runPoly(ASTProgram *ast, SymbolTable *symbols,
 
     unifier->add(polyVisitor.getCollectedConstraints());
     unifier->solve();
+    resolveDeferredBinders(*unifier, polyVisitor.getDeferredBinders());
   }
 
   SEMANTIC_LOG(2, "type-inference") << "stage=residual-monomorphic start";
@@ -164,6 +222,7 @@ std::shared_ptr<TypeInference> runPoly(ASTProgram *ast, SymbolTable *symbols,
   /* Iterate over functions those that are recursive, or that may directly
    * or indirectly call a recursive function, generate their constraints.
    */
+  std::vector<TypeConstraintVisitor::DeferredBinder> residualBinders;
   for (auto f : cg->getVertices()) {
     // Skip the functions for which polymorphic inference was applied
     if (std::find(nonRecursiveFuncs.begin(), nonRecursiveFuncs.end(), f) ==
@@ -171,6 +230,9 @@ std::shared_ptr<TypeInference> runPoly(ASTProgram *ast, SymbolTable *symbols,
       TypeConstraintCollectVisitor monoVisitor(symbols);
       f->accept(&monoVisitor);
       unifier->add(monoVisitor.getCollectedConstraints());
+      const auto &binders = monoVisitor.getDeferredBinders();
+      residualBinders.insert(residualBinders.end(), binders.begin(),
+                             binders.end());
     }
   }
 
@@ -178,6 +240,7 @@ std::shared_ptr<TypeInference> runPoly(ASTProgram *ast, SymbolTable *symbols,
    * previously collected polymorphic constraints.
    */
   unifier->solve();
+  resolveDeferredBinders(*unifier, residualBinders);
 
   return std::make_shared<TypeInference>(symbols, unifier);
 }
@@ -195,6 +258,7 @@ std::shared_ptr<TypeInference> runMono(ASTProgram *ast, SymbolTable *symbols) {
 
   auto unifier = std::make_shared<Unifier>(visitor.getCollectedConstraints());
   unifier->solve();
+  resolveDeferredBinders(*unifier, visitor.getDeferredBinders());
 
   return std::make_shared<TypeInference>(symbols, unifier);
 }
@@ -209,9 +273,53 @@ std::shared_ptr<TypeInference> TypeInference::run(ASTProgram *ast,
                                                   SymbolTable *symbols) {
   SEMANTIC_LOG(1, "type-inference") << "start";
   auto result = runPoly(ast, symbols, cg);
+
+  struct LambdaCollector : public ASTVisitor {
+    std::vector<ASTLambdaExpr *> found;
+    bool visit(ASTLambdaExpr *element) override {
+      found.push_back(element);
+      return true;
+    }
+  } lambdaCollector;
+  ast->accept(&lambdaCollector);
+  result->lambdas = std::move(lambdaCollector.found);
+
+  checkEmptyLiteralsDetermined(ast, result.get());
   SEMANTIC_LOG(1, "type-inference")
       << "complete functions=" << symbols->getFunctions().size();
   return result;
+}
+
+/* An empty literal's element type is a variable the literal introduces and
+ * nothing in the literal constrains. If, after the whole program is solved,
+ * that variable is still free in the literal's solved type, nothing in its
+ * function decided what the sequence holds. A use anywhere in the function
+ * (an index, an assignment to a typed variable, an argument) is enough; a
+ * caller instantiating a generic function is not, since each instantiation
+ * is a copy and the literal itself stays undecided. */
+void TypeInference::checkEmptyLiteralsDetermined(ASTProgram *ast,
+                                                 TypeInference *types) {
+  struct EmptyLiteralFinder : public ASTVisitor {
+    std::vector<ASTSeqExpr *> empties;
+    void endVisit(ASTSeqExpr *element) override {
+      if (element->getElements().empty()) {
+        empties.push_back(element);
+      }
+    }
+  } finder;
+  ast->accept(&finder);
+  for (auto *literal : finder.empties) {
+    auto solved = types->getInferredType(literal);
+    if (TypeVars::collect(solved.get()).empty()) {
+      continue;
+    }
+    std::ostringstream oss;
+    oss << "Type error on line " << literal->getLine()
+        << ": nothing determines the element type of the empty sequence [] ("
+        << *solved << "); use it where its element type is fixed, or write "
+        << "a non-empty literal";
+    throw SemanticError(oss.str());
+  }
 }
 
 std::shared_ptr<TopType> TypeInference::getInferredType(ASTDeclNode *node) {
@@ -295,11 +403,34 @@ void TypeInference::print(std::ostream &s) {
   }
   s << "\n}\n";
 
+  // SOP: a lambda has its own entry, designated by its source.
+  if (!lambdas.empty()) {
+    s << "\nLambdas : {\n";
+    sep = "  ";
+    for (auto *lambda : lambdas) {
+      s << sep << SymbolTable::designate(lambda) << " : "
+        << *getInferredType(lambda);
+      sep = ",\n  ";
+    }
+    s << "\n}\n";
+  }
+
   for (auto f : symbols->getFunctions()) {
     s << "\nLocals for function " + f->getName() + " : {\n";
     sep = "  ";
     for (auto l : symbols->getLocals(f)) {
       s << sep << l->getName() << " : " << *getInferredType(l);
+      sep = ",\n  ";
+    }
+    s << "\n}\n";
+  }
+
+  // SOP: and its own parameter scope.
+  for (auto *lambda : lambdas) {
+    s << "\nParams for lambda " << SymbolTable::designate(lambda) << " : {\n";
+    sep = "  ";
+    for (auto *param : lambda->getParams()) {
+      s << sep << param->getName() << " : " << *getInferredType(param);
       sep = ",\n  ";
     }
     s << "\n}\n";

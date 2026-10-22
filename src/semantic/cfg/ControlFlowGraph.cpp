@@ -134,7 +134,8 @@ void ControlFlowGraph::validate() const {
 
     switch (block.getTerminatorKind()) {
     case CFGTerminatorKind::If:
-    case CFGTerminatorKind::While: {
+    case CFGTerminatorKind::While:
+    case CFGTerminatorKind::For: {
       int trueCount = 0;
       int falseCount = 0;
       for (const auto &edge : block.getSuccessors()) {

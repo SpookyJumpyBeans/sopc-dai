@@ -23,6 +23,7 @@ enum class CFGTerminatorKind {
   Fallthrough,
   If,
   While,
+  For, // SOP: a range or borrowed loop; its edges are a while's
   Case,
   Return,
 };

@@ -5,6 +5,7 @@
 #include "TopOwningRef.h"
 #include "ReferenceMode.h"
 #include "ReferenceType.h"
+#include "TopSeq.h"
 #include "TopSumType.h"
 
 #include <algorithm>
@@ -92,6 +93,12 @@ void Substituter::endVisit(TopSumType *element) {
   visitedTypes.push_back(std::make_shared<TopSumType>(
       element->getTypeName(), element->getCtorOrder(), payloads,
       element->getCtorArities()));
+}
+
+void Substituter::endVisit(TopSeq *element) {
+  auto elementType = visitedTypes.back();
+  visitedTypes.pop_back();
+  visitedTypes.push_back(std::make_shared<TopSeq>(elementType));
 }
 
 /*! \brief Substitute if variable is the target.

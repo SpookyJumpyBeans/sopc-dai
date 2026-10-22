@@ -2,6 +2,8 @@
 #include "FunctionNameCollector.h"
 #include "LocalNameCollector.h"
 #include "TypeNameCollector.h"
+#include "ASTLambdaExpr.h"
+#include "PrettyPrinter.h"
 #include "../SemanticLogging.h"
 
 #include <sstream>
@@ -104,6 +106,12 @@ std::vector<std::string> SymbolTable::getLambdas() {
   for (const auto &e : lambdaParams)
     designations.push_back(e.first);
   return designations;
+}
+
+std::string SymbolTable::designate(ASTLambdaExpr *lambda) {
+  return PrettyPrinter::toSource(lambda) + " @" +
+         std::to_string(lambda->getLine()) + ":" +
+         std::to_string(lambda->getColumn());
 }
 
 std::vector<ASTDeclNode *>

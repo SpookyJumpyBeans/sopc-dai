@@ -41,6 +41,8 @@ public:
   virtual void endVisit(TopOwningRef *element) {}
   virtual bool visit(TopBorrowRef *element) { return true; }
   virtual void endVisit(TopBorrowRef *element) {}
+  virtual bool visit(TopSeq *element) { return true; }
+  virtual void endVisit(TopSeq *element) {}
   virtual bool visit(TopSumType *element) { return true; }
   virtual void endVisit(TopSumType *element) {}
   virtual bool visit(TopVar *element) { return true; }

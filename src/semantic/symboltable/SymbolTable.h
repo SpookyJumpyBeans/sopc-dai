@@ -85,17 +85,22 @@ public:
    */
   std::vector<std::string> getSumTypes();
 
-  /*! rief Return the designations of every lambda in the program.
+  /*! \brief Return the designations of every lambda in the program.
    *
    * A designation is the lambda's normalized source text and position,
    * which is how --psym names it: a lambda has no name of its own.
    */
   std::vector<std::string> getLambdas();
 
-  /*! rief Return the parameter declarations of one lambda.
+  /*! \brief Return the parameter declarations of one lambda.
    * \param designation The designation, as getLambdas reports it.
    */
   std::vector<ASTDeclNode *> getLambdaParams(std::string designation);
+
+  /*! \brief The designation of \p lambda: its normalized source text and
+   *  position, e.g. "(x) => (x + 1) @4:6". Every view that names a lambda
+   *  (--psym, --ptype, --pownership) uses this, so they agree. */
+  static std::string designate(ASTLambdaExpr *lambda);
 
   /*! \brief Return the sum type declaration that owns the given constructor tag.
    * \param tag The constructor name.

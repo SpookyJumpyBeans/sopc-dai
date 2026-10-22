@@ -17,6 +17,7 @@
 #include "TopOwningRef.h"
 #include "ReferenceMode.h"
 #include "ReferenceType.h"
+#include "TopSeq.h"
 #include "TopSumType.h"
 #include "TopType.h"
 #include "TopVar.h"

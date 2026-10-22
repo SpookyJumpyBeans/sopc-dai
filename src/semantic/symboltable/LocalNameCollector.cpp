@@ -1,5 +1,6 @@
 #include "LocalNameCollector.h"
 #include "PrettyPrinter.h"
+#include "SymbolTable.h"
 #include "SemanticError.h"
 #include "../SemanticLogging.h"
 
@@ -93,6 +94,20 @@ void LocalNameCollector::endVisit(ASTVariableExpr *element) {
       return;
   }
 
+  // Deliverable 3: a lambda does not capture. Inside its body the only names
+  // in scope are lambda parameters and function names, so a local of the
+  // enclosing function is out of scope there, not merely untyped. This is a
+  // symbol rule: it is decided before types exist, from the name alone.
+  if (!lambdaScopes.empty() && fMap.count(element->getName()) == 0) {
+    throw SemanticError(
+        "Symbol error line " + std::to_string(element->getLine()) +
+        " in column " + std::to_string(element->getColumn()) + ": " +
+        element->getName() +
+        " is not in scope inside the lambda; a lambda sees only its own "
+        "parameters and function names, not the locals of " +
+        funName + "\n");
+  }
+
   if (fMap.count(element->getName()) == 0) {
     if (curMap.count(element->getName()) == 0) {
       throw SemanticError(
@@ -139,9 +154,7 @@ void LocalNameCollector::endVisit(ASTLambdaExpr *element) {
   // Designate the lambda by its normalized source text and position, which is
   // what --psym reports and what distinguishes two lambdas with the same
   // parameter names.
-  std::string designation = PrettyPrinter::toSource(element) + " @" +
-                            std::to_string(element->getLine()) + ":" +
-                            std::to_string(element->getColumn());
+  std::string designation = SymbolTable::designate(element);
   SEMANTIC_LOG(2, "symbol-table")
       << "add lambda=" << designation << " params=" << params.size();
   lambdaMap[designation] = params;

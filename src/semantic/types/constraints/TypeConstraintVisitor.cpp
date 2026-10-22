@@ -14,8 +14,16 @@
 #include "TopModeVar.h"
 #include "TopOwningRef.h"
 #include "ReferenceType.h"
+#include "TopSeq.h"
 #include "TopSumType.h"
 #include "TopVar.h"
+#include "ASTForEachStmt.h"
+#include "ASTForRangeStmt.h"
+#include "ASTLambdaExpr.h"
+#include "ASTSeqExpr.h"
+#include "ASTSeqIndexExpr.h"
+#include "ASTSeqLengthExpr.h"
+#include "ASTSeqSliceExpr.h"
 
 TypeConstraintVisitor::TypeConstraintVisitor(
     SymbolTable *st, std::shared_ptr<ConstraintHandler> handler)
@@ -31,6 +39,15 @@ TypeConstraintVisitor::TypeConstraintVisitor(
  */
 std::shared_ptr<TopType> TypeConstraintVisitor::astToVar(ASTNode *n) {
   if (auto ve = dynamic_cast<ASTVariableExpr *>(n)) {
+    // A name inside a lambda body is first one of the enclosing lambdas'
+    // parameters, innermost first; lambdas do not capture locals.
+    for (auto lam = lambdaScopes.rbegin(); lam != lambdaScopes.rend(); ++lam) {
+      for (auto *param : *lam) {
+        if (param->getName() == ve->getName()) {
+          return std::make_shared<TopVar>(param);
+        }
+      }
+    }
     ASTDeclNode *canonical;
     if ((canonical = symbolTable->getLocal(ve->getName(), scope.top()))) {
       return std::make_shared<TopVar>(canonical);
@@ -402,4 +419,148 @@ void TypeConstraintVisitor::constrainPattern(ASTPattern *pat,
     }
 
   }
+}
+
+// ===========================================================================
+// SOP: sequences, range and borrowed loops, lambdas
+// ===========================================================================
+
+/*! \brief Type constraints for a sequence literal.
+ *
+ * Type rules for "[E1, ..., En]", n >= 1:
+ *   [[ [E1, ..., En] ]] = Seq([[E1]])  and  [[Ei]] = [[E1]] for every i
+ * so a literal is homogeneous and its type names its element type.
+ *
+ * Type rule for "[]":
+ *   [[ [] ]] = Seq(a)  for a fresh variable a anchored at the literal
+ * Nothing here constrains a. Whether something else in the function does is
+ * checked after solving (SeqTypeRules::checkDetermined): an empty literal is
+ * not a type error, it is an undecided one.
+ */
+void TypeConstraintVisitor::endVisit(ASTSeqExpr *element) {
+  auto elements = element->getElements();
+  if (elements.empty()) {
+    // Named, because closing [[ [] ]] renames its own unsolved variable to
+    // the unnamed alpha of this node; an unnamed element variable on the same
+    // node would read as a cycle and close to a bogus recursive type.
+    constraintHandler->handle(
+        astToVar(element),
+        std::make_shared<TopSeq>(
+            std::make_shared<TopAlpha>(element, "elem")));
+    return;
+  }
+  auto first = astToVar(elements.front());
+  for (std::size_t i = 1; i < elements.size(); ++i) {
+    constraintHandler->handle(astToVar(elements[i]), first);
+  }
+  constraintHandler->handle(astToVar(element), std::make_shared<TopSeq>(first));
+}
+
+/*! \brief Type constraints for indexing.
+ *
+ * Type rules for "E1[E2]":
+ *   [[E1]] = Seq([[E1[E2]]])  and  [[E2]] = int
+ * The element type is the index expression's own variable, so a generic
+ * body prints it as the variable of the s[i] that introduced it.
+ */
+void TypeConstraintVisitor::endVisit(ASTSeqIndexExpr *element) {
+  constraintHandler->handle(astToVar(element->getSeq()),
+                            std::make_shared<TopSeq>(astToVar(element)));
+  constraintHandler->handle(astToVar(element->getIndex()),
+                            std::make_shared<TopInt>());
+}
+
+/*! \brief Type constraints for a slice.
+ *
+ * Type rules for "E[L:U]" (either bound may be absent):
+ *   [[E[L:U]]] = [[E]] = Seq(a)  and  [[L]] = [[U]] = int when written
+ * A slice is a new sequence of the same element type.
+ */
+void TypeConstraintVisitor::endVisit(ASTSeqSliceExpr *element) {
+  // Named for the same reason as the empty literal's: [[E[L:U]]] contains it.
+  constraintHandler->handle(
+      astToVar(element->getSeq()),
+      std::make_shared<TopSeq>(std::make_shared<TopAlpha>(element, "elem")));
+  constraintHandler->handle(astToVar(element), astToVar(element->getSeq()));
+  auto intType = std::make_shared<TopInt>();
+  if (element->hasLower()) {
+    constraintHandler->handle(astToVar(element->getLower()), intType);
+  }
+  if (element->hasUpper()) {
+    constraintHandler->handle(astToVar(element->getUpper()), intType);
+  }
+}
+
+/*! \brief Type constraints for length.
+ *
+ * Type rules for "#E":
+ *   [[#E]] = int  and  [[E]] = Seq(a)  for a fresh a anchored at #E
+ * a appears nowhere else: length discards the element type, which is why
+ * len(s) { return #s; } is generic in it.
+ */
+void TypeConstraintVisitor::endVisit(ASTSeqLengthExpr *element) {
+  constraintHandler->handle(astToVar(element), std::make_shared<TopInt>());
+  constraintHandler->handle(
+      astToVar(element->getOperand()),
+      std::make_shared<TopSeq>(std::make_shared<TopAlpha>(element)));
+}
+
+/*! \brief Type constraints for a range loop.
+ *
+ * Type rules for "for (X : L .. U by S) B":
+ *   [[X]] = [[L]] = [[U]] = [[S]] = int
+ */
+void TypeConstraintVisitor::endVisit(ASTForRangeStmt *element) {
+  auto intType = std::make_shared<TopInt>();
+  constraintHandler->handle(astToVar(element->getBinder()), intType);
+  constraintHandler->handle(astToVar(element->getLower()), intType);
+  constraintHandler->handle(astToVar(element->getUpper()), intType);
+  if (element->hasStep()) {
+    constraintHandler->handle(astToVar(element->getStep()), intType);
+  }
+}
+
+/*! \brief Type constraints for iteration.
+ *
+ * Type rules for "for (X : E) B":
+ *   [[E]] = borrow&Seq(T)
+ *   [[X]] = T          if T is Copy
+ *   [[X]] = borrow&T   if T is Own
+ * Only a borrowed sequence is iterated: `for (e : &s)`, or a formal that
+ * already holds a borrow. Iterating an owned sequence directly is a type
+ * mismatch (Seq against borrow&Seq). The binder rule depends on the solved
+ * T, so it is deferred (see DeferredBinder).
+ */
+void TypeConstraintVisitor::endVisit(ASTForEachStmt *element) {
+  auto elementType = std::make_shared<TopAlpha>(element);
+  constraintHandler->handle(
+      astToVar(element->getSubject()),
+      std::make_shared<TopBorrowRef>(std::make_shared<TopSeq>(elementType)));
+  deferredBinders.push_back(
+      {element, elementType, astToVar(element->getBinder())});
+}
+
+bool TypeConstraintVisitor::visit(ASTLambdaExpr *element) {
+  lambdaScopes.push_back(element->getParams());
+  return true;
+}
+
+/*! \brief Type constraints for a lambda.
+ *
+ * Type rules for "(X1, ..., Xn) => E":
+ *   [[(X1, ..., Xn) => E]] = ([[X1]], ..., [[Xn]]) -> [[E]]
+ * the rule for a function definition, with the body expression as the
+ * returned value. A lambda is a value of function type, so the existing
+ * application rule checks every call through it, including inside generic
+ * code like apply(f, v) { return f(v); }.
+ */
+void TypeConstraintVisitor::endVisit(ASTLambdaExpr *element) {
+  std::vector<std::shared_ptr<TopType>> formals;
+  for (auto *param : element->getParams()) {
+    formals.push_back(astToVar(param));
+  }
+  constraintHandler->handle(
+      astToVar(element),
+      std::make_shared<TopFunction>(formals, astToVar(element->getBody())));
+  lambdaScopes.pop_back();
 }

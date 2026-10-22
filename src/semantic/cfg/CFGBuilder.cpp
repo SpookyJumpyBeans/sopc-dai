@@ -9,6 +9,8 @@
 #include "ASTProgram.h"
 #include "ASTReturnStmt.h"
 #include "ASTWhileStmt.h"
+#include "ASTForEachStmt.h"
+#include "ASTForRangeStmt.h"
 #include "InternalError.h"
 
 #include <limits>
@@ -197,6 +199,31 @@ private:
       return whileId;
     }
 
+    // SOP: a for loop is a loop. It takes the two edges a while does, true
+    // into the body (whose end returns to the loop block) and false past it.
+    // The terminator's expression is what the loop runs over: the iterable,
+    // or a range's upper bound. Nothing in this deliverable reads more of a
+    // loop's CFG than that, so it need only look like a while.
+    if (dynamic_cast<ASTForRangeStmt *>(stmt) != nullptr ||
+        dynamic_cast<ASTForEachStmt *>(stmt) != nullptr) {
+      auto *range = dynamic_cast<ASTForRangeStmt *>(stmt);
+      auto *each = dynamic_cast<ASTForEachStmt *>(stmt);
+      ASTStmt *body = range != nullptr ? range->getBody() : each->getBody();
+      const ASTExpr *over =
+          range != nullptr ? range->getUpper() : each->getSubject();
+      BlockId forId = allocateId();
+      BlockId bodyEntry = buildStmt(body, forId);
+      drafts.push_back({forId,
+                        "b" + std::to_string(forId - 1),
+                        {},
+                        CFGTerminatorKind::For,
+                        stmt,
+                        over,
+                        {{bodyEntry, CFGEdgeKind::TrueBranch, ""},
+                         {continuation, CFGEdgeKind::FalseBranch, ""}}});
+      return forId;
+    }
+
     if (auto *caseStmt = dynamic_cast<ASTCaseStmt *>(stmt)) {
       auto arms = caseStmt->getArms();
       if (arms.empty()) {
@@ -245,6 +272,8 @@ private:
         ASTStmt *candidate = stmts[start - 1];
         if (dynamic_cast<ASTIfStmt *>(candidate) != nullptr ||
             dynamic_cast<ASTWhileStmt *>(candidate) != nullptr ||
+            dynamic_cast<ASTForRangeStmt *>(candidate) != nullptr ||
+            dynamic_cast<ASTForEachStmt *>(candidate) != nullptr ||
             dynamic_cast<ASTCaseStmt *>(candidate) != nullptr ||
             dynamic_cast<ASTBlockStmt *>(candidate) != nullptr) {
           break;

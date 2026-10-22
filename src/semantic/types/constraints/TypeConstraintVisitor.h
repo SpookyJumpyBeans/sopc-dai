@@ -58,6 +58,34 @@ public:
   void endVisit(ASTSumCtorExpr *element) override;
   void endVisit(ASTCaseStmt *element) override;
 
+  // SOP extensions
+  void endVisit(ASTSeqExpr *element) override;
+  void endVisit(ASTSeqIndexExpr *element) override;
+  void endVisit(ASTSeqSliceExpr *element) override;
+  void endVisit(ASTSeqLengthExpr *element) override;
+  void endVisit(ASTForRangeStmt *element) override;
+  void endVisit(ASTForEachStmt *element) override;
+  bool visit(ASTLambdaExpr *element) override;
+  void endVisit(ASTLambdaExpr *element) override;
+
+  /*! \brief A borrowed loop whose binder type waits on its element type.
+   *
+   * `for (e : S)` iterates a borrowed sequence, S : borrow&Seq(T). The binder
+   * is T itself when T is Copy, and borrow&T when T owns something: an owned
+   * element may be lent to the body but not copied out of the sequence. Which
+   * of the two holds is a fact about the *solved* T, so the constraint cannot
+   * be written while constraints are being collected. The loop is recorded
+   * here and TypeInference adds the binder constraint once T is solved.
+   */
+  struct DeferredBinder {
+    ASTForEachStmt *loop;
+    std::shared_ptr<TopType> element; ///< T
+    std::shared_ptr<TopType> binder;  ///< [[e]]
+  };
+  const std::vector<DeferredBinder> &getDeferredBinders() const {
+    return deferredBinders;
+  }
+
 protected:
   std::shared_ptr<ConstraintHandler> constraintHandler;
   SymbolTable *symbolTable;
@@ -73,4 +101,9 @@ protected:
 
 private:
   std::stack<ASTDeclNode *> scope;
+  /*! Parameters of the lambdas enclosing the current node, innermost last.
+   *  A lambda parameter is not one of the function's locals, so a name in a
+   *  lambda body is looked up here before the function scope. */
+  std::vector<std::vector<ASTDeclNode *>> lambdaScopes;
+  std::vector<DeferredBinder> deferredBinders;
 };

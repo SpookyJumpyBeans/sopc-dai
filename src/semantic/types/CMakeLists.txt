@@ -24,6 +24,8 @@ target_sources(
     ${CMAKE_CURRENT_SOURCE_DIR}/concrete/TopOwningRef.h
     ${CMAKE_CURRENT_SOURCE_DIR}/concrete/TopBorrowRef.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/concrete/TopBorrowRef.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/concrete/TopSeq.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/concrete/TopSeq.h
     ${CMAKE_CURRENT_SOURCE_DIR}/concrete/TopSumType.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/concrete/TopSumType.h
     ${CMAKE_CURRENT_SOURCE_DIR}/concrete/TopType.h
