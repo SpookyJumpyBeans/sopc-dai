@@ -41,6 +41,20 @@ public:
   static void checkComparisons(ASTProgram *p, SymbolTable *sym,
                                TypeInference *types);
 
+  /*! \brief SOP: reject a slice whose elements are owned. A slice copies
+   *  the elements it covers into a new sequence, and a copy of an owned
+   *  element would be a second owner of it; the operation has no meaning
+   *  for Own elements, whatever position the slice appears in. A slice whose
+   *  element type is still a variable is judged at each call instead, by
+   *  the effect summaries. */
+  static void checkSeqSlices(ASTProgram *p, TypeInference *types);
+
+  /*! \brief SOP: reject a lambda whose parameter or result is owned. A
+   *  lambda body is an expression, so there is no statement at which an
+   *  owned parameter could be destroyed or a moved one accounted for; owned
+   *  values go through named functions. */
+  static void checkLambdas(ASTProgram *p, TypeInference *types);
+
   /*! \brief Reject a borrow inside a sum payload, an `alloc` payload, or a
    *  function result. */
   static void checkBorrowComponents(ASTProgram *p, SymbolTable *sym,

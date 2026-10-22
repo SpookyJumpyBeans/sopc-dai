@@ -23,6 +23,13 @@
 #include "ASTReturnStmt.h"
 #include "ASTVariableExpr.h"
 #include "ASTWhileStmt.h"
+#include "ASTForEachStmt.h"
+#include "ASTForRangeStmt.h"
+#include "ASTLambdaExpr.h"
+#include "ASTSeqExpr.h"
+#include "ASTSeqIndexExpr.h"
+#include "ASTSeqLengthExpr.h"
+#include "ASTSeqSliceExpr.h"
 #include "SemanticError.h"
 
 #include <algorithm>
@@ -69,6 +76,8 @@ const char *MoveAnalysis::siteKindName(DestructionPlan::SiteKind kind) {
     return "match box";
   case DestructionPlan::SiteKind::DiscardedPayload:
     return "discarded payload";
+  case DestructionPlan::SiteKind::TemporarySequence:
+    return "temporary";
   }
   return "?"; // LCOV_EXCL_LINE
 }
@@ -87,6 +96,8 @@ const char *siteReason(MoveAnalysis::DestructionPlan::SiteKind kind) {
     return "consumed by the match; freed after the arm";
   case Kind::DiscardedPayload:
     return "dropped by _; destroyed when the arm is taken";
+  case Kind::TemporarySequence:
+    return "unnamed sequence; destroyed right after this use";
   }
   return "?"; // LCOV_EXCL_LINE
 }
@@ -271,6 +282,37 @@ MoveAnalysis::StateMap MoveAnalysis::analyzeStmt(ASTStmt *stmt, StateMap state) 
     return joinStates(armStates);
   }
 
+  // SOP: a range loop is a while: its bounds are evaluated once, its body
+  // may run any number of times, so the body may not change ownership.
+  if (auto *range = dynamic_cast<ASTForRangeStmt *>(stmt)) {
+    evalExpr(range->getLower(), state);
+    evalExpr(range->getUpper(), state);
+    evalExpr(range->getStep(), state);
+    auto bodyState = analyzeStmt(range->getBody(), state);
+    assertLoopInvariant(state, bodyState, range->getLine(), "range loop");
+    return state;
+  }
+
+  // SOP: a borrowed loop. Evaluating `&s` uses s; then s is lent to the loop
+  // for the whole body, which may therefore not move it, and like any loop
+  // body may not change ownership. The binder is Copy (an element of a Copy
+  // sequence, or a borrow), so it is never tracked here.
+  if (auto *each = dynamic_cast<ASTForEachStmt *>(stmt)) {
+    evalExpr(each->getSubject(), state);
+    std::size_t held = loopBorrows.size();
+    if (auto *borrow = dynamic_cast<ASTBorrowExpr *>(each->getSubject())) {
+      std::set<ASTDeclNode *> owners;
+      collectBorrowedOwners(borrow, owners);
+      for (auto *owner : owners) {
+        loopBorrows.push_back({each, owner});
+      }
+    }
+    auto bodyState = analyzeStmt(each->getBody(), state);
+    loopBorrows.resize(held);
+    assertLoopInvariant(state, bodyState, each->getLine(), "borrowed loop");
+    return state;
+  }
+
   // Unknown statement type: no ownership state change.
   return state;
 }
@@ -367,6 +409,7 @@ MoveAnalysis::StateMap MoveAnalysis::analyzeAssign(ASTAssignStmt *stmt,
 
   if (rhsIsOwn) {
     // A direct Own variable on the right is a move.
+    checkNotLoopBorrowed(rhsVar, rhsDecl);
     auto rhsIt = state.find(rhsDecl);
     if (rhsIt != state.end() && rhsIt->second == OwnershipState::Moved) {
       std::ostringstream oss;
@@ -436,6 +479,52 @@ void MoveAnalysis::evalExpr(ASTNode *node, StateMap &state) {
 
   if (auto *varExpr = dynamic_cast<ASTVariableExpr *>(node)) {
     checkUse(varExpr, state);
+    return;
+  }
+
+  // SOP: a lambda body names only its own parameters and functions (the
+  // symbol table rejects a captured local), and its parameters are Copy, so
+  // it neither uses nor moves an owner of the enclosing function.
+  if (dynamic_cast<ASTLambdaExpr *>(node) != nullptr) {
+    return;
+  }
+
+  // SOP: a sequence literal takes ownership of its elements. An Own variable
+  // placed in one is moved into it, as into a constructor payload.
+  if (auto *literal = dynamic_cast<ASTSeqExpr *>(node)) {
+    for (auto *element : literal->getElements()) {
+      auto *elementVar = dynamic_cast<ASTVariableExpr *>(element);
+      ASTDeclNode *decl =
+          elementVar ? resolveVar(elementVar->getName()) : nullptr;
+      if (decl != nullptr && classifier->classify(decl) == OwnershipClass::Own) {
+        consumeVar(elementVar, decl, state,
+                   "ownership moved into a sequence element",
+                   "sequence-element");
+      } else {
+        evalExpr(element, state);
+      }
+    }
+    return;
+  }
+
+  // SOP: #E, E[i], E[i:j] read E without taking it. If E is a sequence no
+  // name holds, this use is its last, and it is destroyed right after.
+  if (auto *length = dynamic_cast<ASTSeqLengthExpr *>(node)) {
+    evalExpr(length->getOperand(), state);
+    noteTemporarySequence(length->getOperand());
+    return;
+  }
+  if (auto *index = dynamic_cast<ASTSeqIndexExpr *>(node)) {
+    evalExpr(index->getSeq(), state);
+    evalExpr(index->getIndex(), state);
+    noteTemporarySequence(index->getSeq());
+    return;
+  }
+  if (auto *slice = dynamic_cast<ASTSeqSliceExpr *>(node)) {
+    evalExpr(slice->getSeq(), state);
+    evalExpr(slice->getLower(), state);
+    evalExpr(slice->getUpper(), state);
+    noteTemporarySequence(slice->getSeq());
     return;
   }
 
@@ -540,6 +629,7 @@ void MoveAnalysis::consumeVar(ASTVariableExpr *varExpr, ASTDeclNode *decl,
       RuleToggles::reject("call-held-borrow", oss.str());
     }
   }
+  checkNotLoopBorrowed(varExpr, decl);
   state[decl] = OwnershipState::Moved;
   movedInStmt.insert(decl);
   trace.push_back({"move", varExpr->getName(), varExpr->getLine(), reason});
@@ -599,7 +689,13 @@ void MoveAnalysis::collectBorrowedOwners(ASTNode *node,
     return;
   }
   if (auto *borrow = dynamic_cast<ASTBorrowExpr *>(node)) {
-    if (auto *var = dynamic_cast<ASTVariableExpr *>(borrow->getVar())) {
+    // `&x`, or SOP's `&s[i]`: lending an element lends the sequence that
+    // holds it, so the owner to keep alive is the indexed variable.
+    ASTExpr *target = borrow->getVar();
+    while (auto *index = dynamic_cast<ASTSeqIndexExpr *>(target)) {
+      target = index->getSeq();
+    }
+    if (auto *var = dynamic_cast<ASTVariableExpr *>(target)) {
       if (auto *decl = resolveVar(var->getName())) {
         owners.insert(decl);
       }
@@ -680,8 +776,40 @@ MoveAnalysis::joinStates(const std::vector<StateMap> &branches) {
   return joined;
 }
 
+void MoveAnalysis::checkNotLoopBorrowed(ASTVariableExpr *varExpr,
+                                        ASTDeclNode *decl) const {
+  for (const auto &[loop, owner] : loopBorrows) {
+    if (owner != decl) {
+      continue;
+    }
+    std::ostringstream oss;
+    oss << "Ownership error on line " << varExpr->getLine() << ": variable '"
+        << varExpr->getName() << "' is moved while the loop borrows it (for "
+        << "on line " << loop->getLine()
+        << "); a borrowed owner must stay alive until the borrow ends";
+    RuleToggles::reject("loop-held-borrow", oss.str());
+  }
+}
+
+void MoveAnalysis::noteTemporarySequence(ASTExpr *seq) {
+  if (dynamic_cast<ASTSeqExpr *>(seq) == nullptr &&
+      dynamic_cast<ASTSeqSliceExpr *>(seq) == nullptr &&
+      dynamic_cast<ASTFunAppExpr *>(seq) == nullptr) {
+    return; // a named sequence, or one reached through a borrow
+  }
+  if (classifier->classifyValue(seq) != OwnershipClass::Own ||
+      !RuleToggles::enabled("free-unbound-sequence")) {
+    return;
+  }
+  if (plan.temporarySequences.insert(seq).second) {
+    recordSite(DestructionPlan::SiteKind::TemporarySequence, seq->getLine(),
+               seq->getColumn(), render(seq));
+  }
+}
+
 void MoveAnalysis::assertLoopInvariant(const StateMap &preState,
-                                       const StateMap &bodyState, int line) {
+                                       const StateMap &bodyState, int line,
+                                       const char *loopName) {
   auto lookup = [](const StateMap &m, ASTDeclNode *d) {
     auto it = m.find(d);
     return it != m.end() && it->second == OwnershipState::Owned;
@@ -697,11 +825,12 @@ void MoveAnalysis::assertLoopInvariant(const StateMap &preState,
     }
     std::ostringstream oss;
     if (before) {
-      oss << "move inside while-loop body on line " << line;
+      oss << "move inside " << loopName << " body on line " << line;
     } else {
       oss << "variable '" << decl->getName()
-          << "' is still owned at the end of a while-loop iteration on line "
-          << line << "; move it on or free it within the iteration";
+          << "' is still owned at the end of a " << loopName
+          << " iteration on line " << line
+          << "; move it on or free it within the iteration";
     }
     RuleToggles::reject("loop-body-invariant", oss.str());
   }

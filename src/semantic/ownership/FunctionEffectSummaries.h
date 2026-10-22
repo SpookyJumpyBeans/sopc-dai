@@ -10,6 +10,7 @@
 
 class ASTFunAppExpr;
 class ASTFunction;
+class ASTLambdaExpr;
 class CallGraph;
 class OwnershipClassifier;
 class SymbolTable;
@@ -47,10 +48,24 @@ public:
     Compared = 1u << 5,          ///< formal is an operand of == or != (address equality at an owned instance)
   };
 
+  /*! \brief SOP: why a generic body needs the *elements* of a sequence
+   *  formal to be Copy. The formal is Seq(a) or borrow&Seq(a) with a still a
+   *  variable, so whether its elements own is the caller's to decide. A
+   *  bitmask kept apart from RequirementReason: it constrains the element
+   *  type behind the actual, not the actual itself. */
+  enum ElementReason : unsigned {
+    ElementsDropped = 1u << 0,  ///< the body frees the sequence without knowing how to free its elements
+    ElementTaken = 1u << 1,     ///< the body takes an element by value (s[i])
+    ElementsSliced = 1u << 2,   ///< the body copies elements into a slice
+    ElementsIterated = 1u << 3, ///< the body iterates with a by-value binder
+  };
+
   /*! \brief A requirement together with the reasons it was recorded. */
   struct FormalRequirement {
     CopyRequirement kind = CopyRequirement::None;
     unsigned reasons = 0;
+    /*! SOP: ElementReason bits; non-zero means the elements must be Copy. */
+    unsigned elementReasons = 0;
   };
 
   struct Summary {
@@ -65,6 +80,10 @@ public:
     std::vector<CopyRequirement> formalRequirement;
     /*! For each formal: RequirementReason bits explaining formalRequirement. */
     std::vector<unsigned> formalRequirementReasons;
+    /*! SOP, for each formal: ElementReason bits. Non-zero means the elements
+     *  of the sequence the actual denotes (through at most one reference)
+     *  must be Copy; judged at each call like formalRequirement. */
+    std::vector<unsigned> formalElementReasons;
     ReturnOrigin returnOrigin = ReturnOrigin::Unknown;
     int returnFormalIndex = -1;
   };
@@ -107,5 +126,13 @@ private:
   std::vector<Summary *> targetsOf(ASTFunAppExpr *call);
 
   std::map<ASTDeclNode *, Summary> summaries;
+  /// SOP: one summary per lambda, for calls that may reach it. A lambda's
+  /// parameters and result are Copy (OwnershipTypeRules::checkLambdas), so
+  /// its summary consumes nothing, requires nothing, and returns a copy.
+  std::map<const ASTLambdaExpr *, Summary> lambdaSummaries;
   std::map<const ASTFunAppExpr *, CallEffect> callEffects;
+
+public:
+  /*! \brief SOP: the summary of \p lambda, or nullptr. */
+  const Summary *getLambda(const ASTLambdaExpr *lambda) const;
 };

@@ -18,7 +18,11 @@
 #include "ASTReturnStmt.h"
 #include "ASTVariableExpr.h"
 #include "ASTWhileStmt.h"
+#include "ASTForEachStmt.h"
+#include "ASTForRangeStmt.h"
+#include "ASTLambdaExpr.h"
 #include "OwnershipClassifier.h"
+#include "TopSeq.h"
 #include "OwnershipTypeRules.h"
 #include "ReferenceType.h"
 #include "SemanticError.h"
@@ -197,6 +201,11 @@ void noteForwards(ASTNode *node, OriginState &state,
   if (node == nullptr) {
     return;
   }
+  // A lambda body names only its own parameters and functions, never a
+  // formal of the enclosing function, so it cannot pass one on.
+  if (dynamic_cast<ASTLambdaExpr *>(node) != nullptr) {
+    return;
+  }
   if (auto *var = dynamic_cast<ASTVariableExpr *>(node)) {
     auto origin = originForExpr(var, state, sym, functionDecl);
     if (origin.origin == FunctionEffectSummaries::ReturnOrigin::FromFormal &&
@@ -361,6 +370,32 @@ OriginState analyzeStmtOrigins(ASTStmt *stmt, OriginState state,
     return joined;
   }
 
+  // SOP: a for loop is a while whose header is its bounds or its iterable.
+  // The body may run zero times, so what it passes on does not count, and a
+  // formal passed on in one iteration and used in the next is reused.
+  if (dynamic_cast<ASTForRangeStmt *>(stmt) != nullptr ||
+      dynamic_cast<ASTForEachStmt *>(stmt) != nullptr) {
+    std::vector<ASTExpr *> header;
+    ASTStmt *body = nullptr;
+    if (auto *range = dynamic_cast<ASTForRangeStmt *>(stmt)) {
+      header = {range->getLower(), range->getUpper(), range->getStep()};
+      body = range->getBody();
+    } else {
+      auto *each = dynamic_cast<ASTForEachStmt *>(stmt);
+      header = {each->getSubject()};
+      body = each->getBody();
+    }
+    for (auto *e : header) {
+      noteForwards(e, state, log, sym, functionDecl);
+    }
+    auto bodyState = analyzeStmtOrigins(body, state, log, sym, functionDecl);
+    auto joined = joinStates(state, bodyState);
+    std::vector<ForwardRecord> scratchLog;
+    auto again = analyzeStmtOrigins(body, joined, scratchLog, sym, functionDecl);
+    joined.reused.insert(again.reused.begin(), again.reused.end());
+    return joined;
+  }
+
   if (auto *caseStmt = dynamic_cast<ASTCaseStmt *>(stmt)) {
     noteForwards(caseStmt->getCaseExpr(), state, log, sym, functionDecl);
     auto arms = caseStmt->getArms();
@@ -496,6 +531,7 @@ FunctionEffectSummaries::build(ASTProgram *ast, SymbolTable *sym,
     summary.formalRequirement.assign(summary.formalModes.size(),
                                      CopyRequirement::None);
     summary.formalRequirementReasons.assign(summary.formalModes.size(), 0);
+    summary.formalElementReasons.assign(summary.formalModes.size(), 0);
     auto stmts = f->getStmts();
     auto *ret =
         stmts.empty() ? nullptr : dynamic_cast<ASTReturnStmt *>(stmts.back());
@@ -599,9 +635,44 @@ FunctionEffectSummaries::build(ASTProgram *ast, SymbolTable *sym,
             joinRequirement(summary.formalRequirement[i], CopyRequirement::Self);
         summary.formalRequirementReasons[i] |= NotDisposed;
       }
+
+      // SOP: the same argument one level down. A sequence formal is Own
+      // whatever it holds, so the body frees it at exit unless it returns
+      // it or passes it on. Freeing Seq(a) releases the buffer, but a body
+      // compiled once for every a cannot release the elements, so its
+      // elements must be Copy at every call that reaches here.
+      auto *seq = dynamic_cast<TopSeq *>(formalType.get());
+      if (summary.formalModes[i] == FormalMode::Own && seq != nullptr &&
+          OwnershipTypeRules::classDependsOnInstantiation(
+              seq->getElementType().get()) &&
+          !returned && !summary.formalForwarded[i]) {
+        summary.formalElementReasons[i] |= ElementsDropped;
+      }
     }
 
     result->summaries[f->getDecl()] = std::move(summary);
+  }
+
+  // SOP: a lambda is a callable the call graph can reach, so it has a
+  // summary too. Its parameters and result were held to Copy right after
+  // type inference, so it consumes nothing and returns a copy; the summary
+  // records that, rather than leaving a call through a lambda unresolved.
+  for (auto *lambda : types->getLambdas()) {
+    Summary summary;
+    summary.functionName = SymbolTable::designate(lambda);
+    for (auto *param : lambda->getParams()) {
+      summary.formalNames.push_back(param->getName());
+      summary.formalModes.push_back(
+          classifier->classify(param) == OwnershipClass::Own ? FormalMode::Own
+                                                             : FormalMode::Copy);
+    }
+    std::size_t n = summary.formalModes.size();
+    summary.formalForwarded.assign(n, false);
+    summary.formalRequirement.assign(n, CopyRequirement::None);
+    summary.formalRequirementReasons.assign(n, 0);
+    summary.formalElementReasons.assign(n, 0);
+    summary.returnOrigin = ReturnOrigin::PureCopy;
+    result->lambdaSummaries[lambda] = std::move(summary);
   }
   return result;
 }
@@ -625,8 +696,21 @@ FunctionEffectSummaries::targetsOf(ASTFunAppExpr *call) {
         targets.push_back(&it->second);
       }
     }
+    // SOP: and every lambda that can reach the call.
+    for (auto *lambda : buildState->cg->getCalledLambdas(call)) {
+      auto it = lambdaSummaries.find(lambda);
+      if (it != lambdaSummaries.end()) {
+        targets.push_back(&it->second);
+      }
+    }
   }
   return targets;
+}
+
+const FunctionEffectSummaries::Summary *
+FunctionEffectSummaries::getLambda(const ASTLambdaExpr *lambda) const {
+  auto it = lambdaSummaries.find(lambda);
+  return it == lambdaSummaries.end() ? nullptr : &it->second;
 }
 
 void FunctionEffectSummaries::resolveRequirements(
@@ -649,6 +733,7 @@ void FunctionEffectSummaries::resolveRequirements(
           summary.formalRequirement[i] =
               joinRequirement(summary.formalRequirement[i], it->second[i].kind);
           summary.formalRequirementReasons[i] |= it->second[i].reasons;
+          summary.formalElementReasons[i] |= it->second[i].elementReasons;
         }
       }
     }
@@ -858,6 +943,89 @@ void FunctionEffectSummaries::resolveRequirements(
                 << "function=" << caller.functionName << " formal=" << j
                 << " inherits requires=" << requirementName(joined)
                 << " from call line=" << call->getLine();
+          }
+        }
+
+        // SOP: element requirements, judged the same three ways against the
+        // element type behind the actual (Seq(T) or a borrow of one).
+        std::size_t m = std::min(actuals.size(), s->formalElementReasons.size());
+        for (std::size_t i = 0; i < m; ++i) {
+          unsigned reasons = s->formalElementReasons[i];
+          if (reasons == 0) {
+            continue;
+          }
+          auto actualType = types->getInferredType(actuals[i], scope);
+          const TopType *behind = actualType.get();
+          if (auto *ref = dynamic_cast<const ReferenceType *>(behind)) {
+            behind = ref->getReferencedType().get();
+          }
+          auto *seq = dynamic_cast<const TopSeq *>(behind);
+          if (seq == nullptr) {
+            continue; // LCOV_EXCL_LINE -- the formal's Seq type unified with it
+          }
+          const TopType *element = seq->getElementType().get();
+          if (OwnershipClassifier::classifyType(element) == OwnershipClass::Own) {
+            std::ostringstream oss;
+            if (reasons & ElementsDropped) {
+              oss << "owned sequence passed by value to formal '"
+                  << s->formalNames[i] << "' of '" << s->functionName
+                  << "' on line " << call->getLine()
+                  << ": the callee does not know the element type, so its "
+                     "elements would never be freed; pass a borrow (&"
+                  << *actuals[i] << ") or return the sequence";
+            } else {
+              oss << "call " << *call << " on line " << call->getLine()
+                  << ": callee '" << s->functionName << "' "
+                  << ((reasons & ElementTaken)     ? "takes an element of"
+                      : (reasons & ElementsSliced) ? "copies a slice of"
+                                                   : "iterates by value over")
+                  << " formal '" << s->formalNames[i]
+                  << "', which needs Copy elements, but the elements of "
+                  << *actuals[i] << " are owned (" << *seq->getElementType()
+                  << ")";
+            }
+            RuleToggles::reject("generic-element", oss.str());
+            continue;
+          }
+          if (!OwnershipTypeRules::classDependsOnInstantiation(element)) {
+            continue; // Copy elements satisfy it
+          }
+          // Still a variable here: this function's own caller decides, so the
+          // requirement moves to the formal the actual came from.
+          ASTExpr *source = actuals[i];
+          if (auto *borrow = dynamic_cast<ASTBorrowExpr *>(source)) {
+            source = borrow->getVar();
+          }
+          int j = -1;
+          if (source == actuals[i]) {
+            for (const auto &record : forwardLogs[scope]) {
+              if (record.call == call && record.position == i) {
+                j = record.formal;
+              }
+            }
+          }
+          if (j < 0) {
+            j = formalIndexOf(source, scope);
+          }
+          if (j < 0) {
+            std::ostringstream oss;
+            oss << "call " << *call << " on line " << call->getLine()
+                << ": cannot tell whether the elements of " << *actuals[i]
+                << " are owned, and callee '" << s->functionName
+                << "' needs them Copy; pass a formal parameter (or a borrow "
+                   "of one) so the decision can be made where this function "
+                   "is called";
+            RuleToggles::reject("element-undecidable", oss.str());
+            continue;
+          }
+          Summary &caller = result->summaries[scope];
+          unsigned joined = caller.formalElementReasons[j] | reasons;
+          if (joined != caller.formalElementReasons[j]) {
+            caller.formalElementReasons[j] = joined;
+            changed = true;
+            SEMANTIC_LOG(2, "function-effects")
+                << "function=" << caller.functionName << " formal=" << j
+                << " inherits copy-elements from call line=" << call->getLine();
           }
         }
       }

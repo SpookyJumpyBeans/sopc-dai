@@ -58,7 +58,11 @@ public:
   };
 
   struct BorrowProvenanceEvent {
-    enum class Kind { Direct, Flow };
+    /* Direct: `&x` as a call argument, alive until the call returns. Flow: a
+     * borrow-derived call result passed on. Loop (SOP): `&s` as the iterable
+     * of `for (e : &s)`, alive until the loop ends; the use position is the
+     * loop's, and callee/argumentIndex are unused. */
+    enum class Kind { Direct, Flow, Loop };
 
     Kind kind;
     int originLine;

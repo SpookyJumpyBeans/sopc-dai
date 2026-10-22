@@ -1,4 +1,5 @@
 #include "CallGraph.h"
+#include "LambdaFlow.h"
 #include "../SemanticLogging.h"
 
 #include <algorithm>
@@ -10,6 +11,9 @@ std::shared_ptr<CallGraph> CallGraph::build(ASTProgram *ast, SymbolTable *st) {
     auto result = std::make_shared<CallGraph>(
       cgb.getCallGraph(), cgb.getMayCall(), cgb.getCallSiteCaller(),
       ast->getFunctions(), cgb.getFunMap());
+    // SOP: lambdas are callables too, resolved by the same analysis with
+    // lambdas as its tokens.
+    result->mayCallLambda = LambdaFlow::analyze(ast, st, cgb.getMayCall());
     SEMANTIC_LOG(1, "call-graph")
       << "complete vertices=" << result->getTotalVertices()
       << " edges=" << result->getTotalEdges();
@@ -41,6 +45,25 @@ std::vector<std::pair<ASTFunction *, ASTFunction *>> CallGraph::getEdges() {
 
 std::set<ASTFunction *> CallGraph::getCalledFuns(ASTFunAppExpr *e) {
   return mayCall[e];
+}
+
+std::set<ASTLambdaExpr *> CallGraph::getCalledLambdas(ASTFunAppExpr *e) {
+  auto it = mayCallLambda.find(e);
+  if (it == mayCallLambda.end()) {
+    return {};
+  }
+  return it->second;
+}
+
+std::set<ASTLambdaExpr *> CallGraph::getLambdaCallees(ASTFunction *f) {
+  std::set<ASTLambdaExpr *> callees;
+  for (const auto &[call, lambdas] : mayCallLambda) {
+    auto caller = callSiteCaller.find(call);
+    if (caller != callSiteCaller.end() && caller->second == f) {
+      callees.insert(lambdas.begin(), lambdas.end());
+    }
+  }
+  return callees;
 }
 
 std::set<ASTFunction *> CallGraph::getCallees(ASTFunction *f) {
@@ -94,6 +117,20 @@ void CallGraph::print(std::ostream &str) {
   for (auto pair : callGraph) {
     for (auto dest : pair.second) {
       str << "a" << inds[pair.first] << " -> a" << inds[dest] << ";\n";
+    }
+  }
+  // SOP: a lambda node, labelled by its position (the views that can render
+  // source designate it by its text as well).
+  std::map<ASTLambdaExpr *, int> lambdaInds;
+  int l = 0;
+  for (auto f : vertices) {
+    for (auto *lambda : getLambdaCallees(f)) {
+      if (lambdaInds.emplace(lambda, l).second) {
+        str << "l" << l << " [label=\"lambda@" << lambda->getLine() << ":"
+            << lambda->getColumn() << "\"];\n";
+        l++;
+      }
+      str << "a" << inds[f] << " -> l" << lambdaInds[lambda] << ";\n";
     }
   }
   str << "}\n";

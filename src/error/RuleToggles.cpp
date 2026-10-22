@@ -40,10 +40,19 @@ const std::vector<std::string> &known() {
       "generic-untracked-actual", // requirement cannot move to a caller
       "generic-drop",           // owned value to a generic formal that drops it
       "recursive-type",         // recursive function types unsupported
+      // SOP checks.
+      "element-move-out",       // an owned element is lent (&s[i]), not taken
+      "slice-owned",            // a copying slice needs Copy elements
+      "loop-binder-escape",     // a borrowed loop binder is only passed on
+      "loop-held-borrow",       // a loop may not move the owner it borrows
+      "generic-element",        // generic body needs Copy elements; violated
+      "element-undecidable",    // generic element access not through a formal
+      "lambda-owned",           // a lambda takes and returns Copy values only
       // Mechanisms: each makes accepted programs memory-safe.
       "destroy-at-exit",        // free owners still owned at function exit
       "destroy-arm-binders",    // free by-value case binders at arm end
       "free-unbound-reference", // free *mk() after the read or write
+      "free-unbound-sequence",  // free a sequence temporary after #, [i], [:]
       "division-check",         // divide by zero / overflow is a runtime error
   };
   return ids;

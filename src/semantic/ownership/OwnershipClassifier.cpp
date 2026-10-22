@@ -12,6 +12,7 @@
 #include "TopModeVar.h"
 #include "TopMu.h"
 #include "TopOwningRef.h"
+#include "TopSeq.h"
 #include "TopSumType.h"
 #include "TopVar.h"
 
@@ -110,6 +111,15 @@ OwnershipClass OwnershipClassifier::classifyType(const TopType *type) {
 
   if (auto *mu = dynamic_cast<const TopMu *>(type)) {
     return classifyType(mu->getT().get());
+  }
+
+  // TopSeq → Own: a sequence value is a heap buffer its holder must free,
+  // whatever its elements are. Seq(int) owns its buffer just as
+  // Seq(own&int) does; what the element type decides is how a destroy
+  // releases the elements, and whether one may be copied out (see
+  // SeqTypeRules and BorrowChecker), not whether the sequence owns.
+  if (dynamic_cast<const TopSeq *>(type) != nullptr) {
+    return OwnershipClass::Own;
   }
 
   // TopSumType → Own: a constructor value is always heap-boxed (calloc), so the

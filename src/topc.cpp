@@ -21,6 +21,7 @@
 #include "ASTDestroyStmt.h"
 #include "ASTFunAppExpr.h"
 #include "ASTFunction.h"
+#include "ASTLambdaExpr.h"
 #include "ASTProgram.h"
 #include "ASTVariableExpr.h"
 #include "BorrowChecker.h"
@@ -152,6 +153,10 @@ void writeCallGraphAscii(ASTProgram *ast, CallGraph *callGraph,
     for (auto *callee : callGraph->getCallees(fn)) {
       names.push_back(callee->getName());
     }
+    // SOP: a lambda reached through a function-typed variable, by its source.
+    for (auto *lambda : callGraph->getLambdaCallees(fn)) {
+      names.push_back(SymbolTable::designate(lambda));
+    }
     std::sort(names.begin(), names.end());
 
     os << "  " << fn->getName() << " -> {";
@@ -179,6 +184,26 @@ void printOwnershipResult(ASTProgram *ast, SymbolTable *symbols,
       os << "  local " << function->getName() << "." << local->getName()
          << " : " << (localCls == OwnershipClass::Own ? "Own" : "Copy")
          << "\n";
+    }
+  }
+
+  // SOP: a lambda is a Copy function value with its own parameters, which
+  // OwnershipTypeRules::checkLambdas keeps Copy.
+  struct LambdaCollector : public ASTVisitor {
+    std::vector<ASTLambdaExpr *> lambdas;
+    bool visit(ASTLambdaExpr *element) override {
+      lambdas.push_back(element);
+      return true;
+    }
+  } lambdaCollector;
+  ast->accept(&lambdaCollector);
+  for (auto *lambda : lambdaCollector.lambdas) {
+    const auto designation = SymbolTable::designate(lambda);
+    os << "  lambda " << designation << " : Copy\n";
+    for (auto *param : lambda->getParams()) {
+      const auto cls = classifier->classify(param);
+      os << "  param " << designation << " ." << param->getName() << " : "
+         << (cls == OwnershipClass::Own ? "Own" : "Copy") << "\n";
     }
   }
 
@@ -366,6 +391,12 @@ void printCallGraphConstraints(ASTProgram *ast, CallGraph *cg, std::ostream &os)
       text << f->getName();
       first = false;
     }
+    for (auto *lambda : cg->getCalledLambdas(record.call)) {
+      if (!first)
+        text << ", ";
+      text << SymbolTable::designate(lambda);
+      first = false;
+    }
     text << "}";
     records.push_back(
         {"call-target", record.call->getLine(), record.call->getColumn(),
@@ -414,6 +445,11 @@ void printBorrowConstraints(ASTProgram *ast, std::ostream &os) {
       label = "borrow";
       text << event.originExpr << " -> approved; direct argument "
            << event.argumentIndex << " of " << event.callee;
+    } else if (event.kind == BorrowChecker::BorrowProvenanceEvent::Kind::Loop) {
+      // SOP: lent to a loop rather than a call; it lasts until the loop ends.
+      label = "loop-borrow";
+      text << event.originExpr << " -> approved; for iterable at "
+           << ConstraintRenderer::formatSpan(event.useLine, event.useColumn);
     } else {
       label = "borrow-flow";
       text << "hop " << event.hop << " " << event.expression
@@ -635,6 +671,8 @@ int main(int argc, char *argv[]) {
         typeResults = TypeInference::run(ast.get(), callGraph.get(),
                                          symTable.get());
         OwnershipTypeRules::checkAllocPayloads(ast.get(), typeResults.get());
+        OwnershipTypeRules::checkSeqSlices(ast.get(), typeResults.get());
+        OwnershipTypeRules::checkLambdas(ast.get(), typeResults.get());
         OwnershipTypeRules::checkComparisons(ast.get(), symTable.get(),
                                              typeResults.get());
       };

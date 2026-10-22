@@ -4,6 +4,10 @@
 
 #include "ASTAllocExpr.h"
 #include "ASTBinaryExpr.h"
+#include "ASTLambdaExpr.h"
+#include "ASTSeqExpr.h"
+#include "ASTSeqSliceExpr.h"
+#include "TopSeq.h"
 #include "ASTFunction.h"
 #include "ASTProgram.h"
 #include "ASTSumTypeDecl.h"
@@ -257,9 +261,97 @@ void OwnershipTypeRules::checkComparisons(ASTProgram *p, SymbolTable *sym,
   SEMANTIC_LOG(1, "compare-owned") << "complete";
 }
 
+void OwnershipTypeRules::checkSeqSlices(ASTProgram *p, TypeInference *types) {
+  SEMANTIC_LOG(1, "seq-slices") << "start";
+  struct Visitor : public ASTVisitor {
+    std::vector<ASTSeqSliceExpr *> slices;
+    void endVisit(ASTSeqSliceExpr *element) override {
+      slices.push_back(element);
+    }
+  } visitor;
+  p->accept(&visitor);
+  for (auto *slice : visitor.slices) {
+    auto seq = std::dynamic_pointer_cast<TopSeq>(types->getInferredType(slice));
+    if (seq == nullptr) {
+      continue; // LCOV_EXCL_LINE -- defensive: a slice always solves to Seq
+    }
+    if (OwnershipClassifier::classifyType(seq->getElementType().get()) !=
+        OwnershipClass::Own) {
+      continue;
+    }
+    std::ostringstream oss;
+    oss << "Ownership error on line " << slice->getLine()
+        << ": a copying slice would duplicate owned elements ("
+        << *seq->getElementType()
+        << "); index the elements you need and borrow them (&s[i])";
+    RuleToggles::reject("slice-owned", oss.str());
+  }
+  SEMANTIC_LOG(1, "seq-slices") << "complete";
+}
+
+void OwnershipTypeRules::checkLambdas(ASTProgram *p, TypeInference *types) {
+  (void)p;
+  SEMANTIC_LOG(1, "lambda-owned") << "start";
+  for (auto *lambda : types->getLambdas()) {
+    auto fnType =
+        std::dynamic_pointer_cast<TopFunction>(types->getInferredType(lambda));
+    if (fnType == nullptr) {
+      continue; // LCOV_EXCL_LINE -- defensive: a lambda solves to a function
+    }
+    auto params = lambda->getParams();
+    auto paramTypes = fnType->getParamTypes();
+    for (std::size_t i = 0; i < paramTypes.size() && i < params.size(); ++i) {
+      if (OwnershipClassifier::classifyType(paramTypes[i].get()) ==
+          OwnershipClass::Own) {
+        std::ostringstream oss;
+        oss << "Ownership error on line " << lambda->getLine()
+            << ": lambda parameter '" << params[i]->getName()
+            << "' is owned (" << *paramTypes[i]
+            << "); a lambda takes and returns Copy values only, so pass a "
+               "borrow or use a named function";
+        RuleToggles::reject("lambda-owned", oss.str());
+      }
+    }
+    auto result = fnType->getReturnType();
+    if (OwnershipClassifier::classifyType(result.get()) == OwnershipClass::Own) {
+      std::ostringstream oss;
+      oss << "Ownership error on line " << lambda->getLine()
+          << ": lambda result is owned (" << *result
+          << "); a lambda takes and returns Copy values only, so use a named "
+             "function";
+      RuleToggles::reject("lambda-owned", oss.str());
+    }
+  }
+  SEMANTIC_LOG(1, "lambda-owned") << "complete";
+}
+
 void OwnershipTypeRules::checkBorrowComponents(ASTProgram *p, SymbolTable *sym,
                                                TypeInference *types) {
   SEMANTIC_LOG(1, "borrow-components") << "start";
+
+  // SOP: sequence elements. A sequence outlives the statement that builds
+  // it, as a payload outlives its constructor call.
+  {
+    struct Visitor : public ASTVisitor {
+      std::vector<ASTSeqExpr *> literals;
+      void endVisit(ASTSeqExpr *element) override {
+        literals.push_back(element);
+      }
+    } visitor;
+    p->accept(&visitor);
+    for (auto *literal : visitor.literals) {
+      auto seq =
+          std::dynamic_pointer_cast<TopSeq>(types->getInferredType(literal));
+      if (seq == nullptr || !containsBorrow(seq->getElementType().get())) {
+        continue;
+      }
+      std::ostringstream oss;
+      oss << "Ownership error on line " << literal->getLine()
+          << ": sequence element holds a borrow (" << *seq->getElementType()
+          << ")" << kComponentAdvice;
+      RuleToggles::reject("borrow-component", oss.str());
+    }
+  }
 
   // Sum-type payloads.
   for (const auto &name : sym->getSumTypes()) {

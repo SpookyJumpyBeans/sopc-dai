@@ -38,8 +38,17 @@ private:
   std::map<std::string, ASTFunction *> fromFunNameToASTFuns;
   std::map<ASTFunAppExpr *, std::set<ASTFunction *>> mayCall;
   std::map<ASTFunAppExpr *, ASTFunction *> callSiteCaller;
+  /// SOP: the lambdas that may be called at each call site (LambdaFlow).
+  std::map<ASTFunAppExpr *, std::set<ASTLambdaExpr *>> mayCallLambda;
 
 public:
+  /*! \brief SOP: the lambdas that may be called at an application expr. A
+   *  call's possible targets are getCalledFuns(e) together with these. */
+  std::set<ASTLambdaExpr *> getCalledLambdas(ASTFunAppExpr *e);
+
+  /*! \brief SOP: the lambdas some call in \p f may call. */
+  std::set<ASTLambdaExpr *> getLambdaCallees(ASTFunction *f);
+
   CallGraph(std::map<ASTFunction *, std::set<ASTFunction *>> cGraph,
             std::map<ASTFunAppExpr *, std::set<ASTFunction *>> mc,
       std::map<ASTFunAppExpr *, ASTFunction *> callerMap,

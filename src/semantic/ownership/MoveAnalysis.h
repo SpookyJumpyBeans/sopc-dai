@@ -14,6 +14,7 @@
 
 class ASTCaseArm;
 class ASTCaseStmt;
+class ASTForEachStmt;
 class ASTDeRefExpr;
 class ASTPattern;
 class ASTFunction;
@@ -81,12 +82,17 @@ public:
     /// Owned payloads a consuming match discards with `_`, destroyed when the
     /// arm is taken (never while its patterns are still being tested).
     std::set<const ASTPattern *> discardedPayloads;
+    /// SOP: a sequence that is never bound to a name (a literal, a slice, or
+    /// a call's result) used as the operand of `#`, or the sequence of `s[i]`
+    /// or `s[i:j]`. Nothing can refer to it after that use, so code generation
+    /// destroys it there, by its type (its elements too, if they own).
+    std::set<const ASTExpr *> temporarySequences;
 
     /// The kinds of destruction site, one per entry above. AtExit and
     /// AtArmEnd become destroy statements; the rest are executed by code
     /// generation. FreeAfterUse and MatchBox are always one call to free;
     /// the others destroy a value by its type.
-    enum class SiteKind { AtExit, AtArmEnd, FreeAfterUse, MatchBox, DiscardedPayload };
+    enum class SiteKind { AtExit, AtArmEnd, FreeAfterUse, MatchBox, DiscardedPayload, TemporarySequence };
 
     /// One destruction site, for the views: the same facts as the entries
     /// above, in one record, in the order the walk found them.
@@ -128,6 +134,10 @@ private:
   std::vector<std::pair<ASTFunAppExpr *, std::set<ASTDeclNode *>>> heldBorrows;
   /// Variables moved so far in the current statement (for the message).
   std::set<ASTDeclNode *> movedInStmt;
+  /// SOP: owners lent to an enclosing borrowed loop, `for (e : &s)`. The
+  /// borrow lasts until the loop ends, so the body may not move them: the
+  /// call-scoped rule of heldBorrows, held for a span of statements.
+  std::vector<std::pair<ASTForEachStmt *, ASTDeclNode *>> loopBorrows;
   static std::vector<MoveTraceEvent> lastTrace;
 
   void analyzeFunction(ASTFunction *f);
@@ -164,9 +174,18 @@ private:
    *  Moved, otherwise uninitialized (absent). */
   static StateMap joinStates(const std::vector<StateMap> &branches);
 
-  /*! \brief A loop body may not change which Own variables are Owned. */
+  /*! \brief A loop body may not change which Own variables are Owned.
+   *  \p loopName names the loop in the diagnostic ("while-loop", ...). */
   static void assertLoopInvariant(const StateMap &preState,
-                                  const StateMap &bodyState, int line);
+                                  const StateMap &bodyState, int line,
+                                  const char *loopName = "while-loop");
+
+  /*! \brief SOP: reject moving \p decl while a loop borrows it. */
+  void checkNotLoopBorrowed(ASTVariableExpr *varExpr, ASTDeclNode *decl) const;
+
+  /*! \brief SOP: record \p seq for destruction after use if it is a sequence
+   *  that is never bound (a literal, a slice, or a call result). */
+  void noteTemporarySequence(ASTExpr *seq);
 
   /*! \brief Record the owned payloads \p pat discards with `_` in a
    *  consuming match; \p payload is the constructor parameter it matches,

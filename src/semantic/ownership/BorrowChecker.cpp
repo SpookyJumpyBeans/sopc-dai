@@ -19,7 +19,16 @@
 #include "ASTSumCtorExpr.h"
 #include "ASTVariableExpr.h"
 #include "ASTWhileStmt.h"
+#include "ASTForEachStmt.h"
+#include "ASTForRangeStmt.h"
+#include "ASTLambdaExpr.h"
+#include "ASTSeqExpr.h"
+#include "ASTSeqIndexExpr.h"
+#include "ASTSeqLengthExpr.h"
+#include "ASTSeqSliceExpr.h"
 #include "OwnershipClassifier.h"
+#include "OwnershipTypeRules.h"
+#include "TopSeq.h"
 #include "ReferenceMode.h"
 #include "ReferenceType.h"
 #include "SymbolTable.h"
@@ -183,8 +192,10 @@ private:
   // (assigned, returned, passed, placed, computed with). Argument: a direct
   // call actual, where a borrow-derived value may flow. Reborrow, Deref, and
   // Scrutinee: under `&`, under `*`, and as a `case *` scrutinee, where an
-  // alias is only looked at.
-  enum class Ctx { Taken, Argument, Reborrow, Deref, Scrutinee };
+  // alias is only looked at. Inspect (SOP): the operand of `#`, or the
+  // sequence of `s[i]` or `s[i:j]`, which is read through and not taken,
+  // so `#*p` and `(*p)[0]` do not move the sequence out of the borrow.
+  enum class Ctx { Taken, Argument, Reborrow, Deref, Scrutinee, Inspect };
 
   struct BorrowOrigin {
     bool derived = false;
@@ -201,8 +212,27 @@ private:
   ASTFunction *current = nullptr;
   /// Names of alias binders in scope (the arms being checked).
   std::set<std::string> aliasNames;
+  /// SOP: binders of the borrowed loops being checked whose type is a
+  /// borrow (the elements own something). Like a borrow argument, such a
+  /// binder may be passed on but not stored.
+  std::set<std::string> borrowedBinders;
 
   void checkStmt(ASTStmt *stmt) {
+    // SOP: a range loop is a while over int bounds.
+    if (auto *range = dynamic_cast<ASTForRangeStmt *>(stmt)) {
+      checkExpr(range->getLower(), Ctx::Taken);
+      checkExpr(range->getUpper(), Ctx::Taken);
+      if (range->hasStep()) {
+        checkExpr(range->getStep(), Ctx::Taken);
+      }
+      checkStmt(range->getBody());
+      return;
+    }
+    // SOP: a borrowed loop lends its sequence for the whole body.
+    if (auto *each = dynamic_cast<ASTForEachStmt *>(stmt)) {
+      checkForEach(each);
+      return;
+    }
     if (auto *assign = dynamic_cast<ASTAssignStmt *>(stmt)) {
       if (auto *target = dynamic_cast<ASTDeRefExpr *>(assign->getLHS())) {
         // Write-through: the *slot* is taken over, so it must be Copy.
@@ -214,6 +244,58 @@ private:
       checkExpr(assign->getRHS(), Ctx::Taken, "assignment");
       return;
     }
+    checkTopStmt(stmt);
+  }
+
+  void checkForEach(ASTForEachStmt *each) {
+    auto *subject = each->getSubject();
+    if (auto *borrow = dynamic_cast<ASTBorrowExpr *>(subject)) {
+      // `&s` is the iterable: approved here as a call actual is, and recorded
+      // as a loop borrow, which lasts until the loop ends rather than until a
+      // call returns.
+      checkExpr(borrow->getVar(), Ctx::Reborrow);
+      trace.push_back(
+          {borrow->getLine(), borrow->getColumn(), repr(borrow), true});
+      addProvenance(provenance,
+                    {BorrowProvenanceEvent::Kind::Loop, borrow->getLine(),
+                     borrow->getColumn(), repr(borrow), 0, each->getLine(),
+                     each->getColumn(), repr(borrow), "", 0});
+    } else {
+      // A formal that already holds a borrow is lent on to the loop.
+      checkExpr(subject, Ctx::Argument);
+    }
+
+    // The binder is the element itself when the element is Copy, and a borrow
+    // of it when the element owns (TypeInference decided which). An element
+    // type that is still a variable is iterated by value, which is sound only
+    // for Copy elements: the call decides.
+    auto binderType =
+        types->getInferredType(each->getBinder(), current->getDecl());
+    if (OwnershipTypeRules::classDependsOnInstantiation(binderType.get())) {
+      requireElements(subject, FunctionEffectSummaries::ElementsIterated,
+                      each->getLine());
+    }
+    bool borrowed = false;
+    if (auto *ref = dynamic_cast<ReferenceType *>(binderType.get())) {
+      auto mode = std::dynamic_pointer_cast<ReferenceMode>(ref->getMode());
+      borrowed = mode != nullptr &&
+                 mode->getMode() == ReferenceMode::Mode::Borrow;
+    }
+    auto saved = borrowedBinders;
+    auto savedAliases = aliasNames;
+    const auto &name = each->getBinder()->getName();
+    aliasNames.erase(name);
+    if (borrowed) {
+      borrowedBinders.insert(name);
+    } else {
+      borrowedBinders.erase(name);
+    }
+    checkStmt(each->getBody());
+    borrowedBinders = saved;
+    aliasNames = savedAliases;
+  }
+
+  void checkTopStmt(ASTStmt *stmt) {
     if (auto *caseStmt = dynamic_cast<ASTCaseStmt *>(stmt)) {
       // `case *e` borrows; `case v` on an alias binder would consume it.
       auto *scrutinee = caseStmt->getCaseExpr();
@@ -289,6 +371,60 @@ private:
             << var->getName() << ").";
         RuleToggles::reject("alias-binder", oss.str());
       }
+      if (ctx == Ctx::Taken && borrowedBinders.count(var->getName()) > 0) {
+        std::ostringstream oss;
+        oss << "Ownership error on line " << var->getLine() << ": '"
+            << var->getName()
+            << "' is a borrowed binder: a borrowed binder may not be stored; "
+               "it may only be passed on (as a call argument) or read "
+               "through (*"
+            << var->getName() << ").";
+        RuleToggles::reject("loop-binder-escape", oss.str());
+      }
+    } else if (auto *index = dynamic_cast<ASTSeqIndexExpr *>(expr)) {
+      // s[i] names one element. Taken by value it would be copied out of the
+      // sequence, which an owned element cannot be: lend it (&s[i]) instead.
+      checkExpr(index->getSeq(), Ctx::Inspect);
+      checkExpr(index->getIndex(), Ctx::Taken);
+      if (ctx == Ctx::Taken || ctx == Ctx::Argument) {
+        checkElementTaken(index);
+      }
+    } else if (auto *slice = dynamic_cast<ASTSeqSliceExpr *>(expr)) {
+      checkExpr(slice->getSeq(), Ctx::Inspect);
+      if (slice->hasLower()) {
+        checkExpr(slice->getLower(), Ctx::Taken);
+      }
+      if (slice->hasUpper()) {
+        checkExpr(slice->getUpper(), Ctx::Taken);
+      }
+      // Owned elements are rejected by type (OwnershipTypeRules); elements
+      // whose type is still a variable are the caller's to decide.
+      auto sliceType = types->getInferredType(slice);
+      if (auto *seq = dynamic_cast<TopSeq *>(sliceType.get())) {
+        if (OwnershipTypeRules::classDependsOnInstantiation(
+                seq->getElementType().get())) {
+          requireElements(slice->getSeq(),
+                          FunctionEffectSummaries::ElementsSliced,
+                          slice->getLine());
+        }
+      }
+    } else if (auto *length = dynamic_cast<ASTSeqLengthExpr *>(expr)) {
+      checkExpr(length->getOperand(), Ctx::Inspect);
+    } else if (auto *literal = dynamic_cast<ASTSeqExpr *>(expr)) {
+      // An element lives in the sequence, which outlives the statement.
+      for (auto *element : literal->getElements()) {
+        checkExpr(element, Ctx::Taken, "sequence element");
+      }
+    } else if (auto *lambda = dynamic_cast<ASTLambdaExpr *>(expr)) {
+      // A lambda body sees only its parameters and function names, so no
+      // binder of the enclosing function is in scope there.
+      auto savedAliases = aliasNames;
+      auto savedBinders = borrowedBinders;
+      aliasNames.clear();
+      borrowedBinders.clear();
+      checkExpr(lambda->getBody(), Ctx::Taken, "lambda result");
+      aliasNames = savedAliases;
+      borrowedBinders = savedBinders;
     } else if (auto *deref = dynamic_cast<ASTDeRefExpr *>(expr)) {
       if (ctx == Ctx::Taken || ctx == Ctx::Argument) {
         checkDerefTaken(deref, "move");
@@ -389,6 +525,60 @@ private:
       origin.hop++;
     }
     return origin;
+  }
+
+  // SOP: `s[i]` in a position that takes the element's value. An owned
+  // element is rejected here; one whose type is still a variable becomes a
+  // requirement on the formal the sequence came from.
+  void checkElementTaken(ASTSeqIndexExpr *index) {
+    auto elementType = types->getInferredType(index);
+    if (OwnershipTypeRules::classDependsOnInstantiation(elementType.get())) {
+      requireElements(index->getSeq(), FunctionEffectSummaries::ElementTaken,
+                      index->getLine());
+      return;
+    }
+    if (OwnershipClassifier::classifyType(elementType.get()) !=
+        OwnershipClass::Own) {
+      return;
+    }
+    std::ostringstream oss;
+    oss << "Ownership error on line " << index->getLine() << ": '"
+        << repr(index) << "' is " << *elementType
+        << ": an owned element may not be taken by value; borrow it (&"
+        << repr(index) << ")";
+    RuleToggles::reject("element-move-out", oss.str());
+  }
+
+  // SOP: record that the elements of the sequence \p seqExpr denotes must be
+  // Copy, on the formal it is reached through: `q`, `&q`, or `*q`.
+  void requireElements(ASTExpr *seqExpr, unsigned reason, int line) {
+    ASTExpr *root = seqExpr;
+    if (auto *borrow = dynamic_cast<ASTBorrowExpr *>(root)) {
+      root = borrow->getVar();
+    }
+    if (auto *deref = dynamic_cast<ASTDeRefExpr *>(root)) {
+      root = deref->getPtr();
+    }
+    auto *var = dynamic_cast<ASTVariableExpr *>(root);
+    auto *decl = var != nullptr
+                     ? sym->getLocal(var->getName(), current->getDecl())
+                     : nullptr;
+    auto formals = current->getFormals();
+    for (std::size_t i = 0; i < formals.size(); ++i) {
+      if (formals[i] == decl) {
+        requirements[current->getDecl()][i].elementReasons |= reason;
+        SEMANTIC_LOG(2, "alias-check")
+            << "function=" << current->getName() << " formal=" << i
+            << " requires=copy-elements line=" << line;
+        return;
+      }
+    }
+    std::ostringstream oss;
+    oss << "Ownership error on line " << line
+        << ": cannot tell whether the elements of '" << repr(seqExpr)
+        << "' are owned; reach them through a formal parameter so the "
+           "decision can be made where the function is called";
+    RuleToggles::reject("element-undecidable", oss.str());
   }
 
   // `*e` in a position that takes the value (or, for `what == "overwrite"`,

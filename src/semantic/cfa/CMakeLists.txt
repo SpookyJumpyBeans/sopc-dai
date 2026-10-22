@@ -7,6 +7,8 @@ target_sources(
          ${CMAKE_CURRENT_SOURCE_DIR}/CallGraphBuilder.cpp
          ${CMAKE_CURRENT_SOURCE_DIR}/CallGraphBuilder.h
          ${CMAKE_CURRENT_SOURCE_DIR}/CallGraph.h
+         ${CMAKE_CURRENT_SOURCE_DIR}/LambdaFlow.h
+         ${CMAKE_CURRENT_SOURCE_DIR}/LambdaFlow.cpp
          ${CMAKE_CURRENT_SOURCE_DIR}/CallGraph.cpp)
 target_include_directories(
   cfa
