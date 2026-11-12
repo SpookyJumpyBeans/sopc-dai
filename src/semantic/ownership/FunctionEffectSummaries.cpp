@@ -289,10 +289,18 @@ OriginState joinStates(const OriginState &left, const OriginState &right) {
   joined.comparedReferent = left.comparedReferent;
   joined.comparedReferent.insert(right.comparedReferent.begin(),
                                  right.comparedReferent.end());
+  // Both branches start from the same state, so they share every entry made
+  // before the branch; append only the right branch's new ones. Concatenating
+  // the two lists would double the shared prefix at every join, which is 2^n
+  // entries after n sequential ifs.
   joined.comparedUntracked = left.comparedUntracked;
-  joined.comparedUntracked.insert(joined.comparedUntracked.end(),
-                                  right.comparedUntracked.begin(),
-                                  right.comparedUntracked.end());
+  std::set<std::pair<ASTBinaryExpr *, ASTExpr *>> seen(
+      left.comparedUntracked.begin(), left.comparedUntracked.end());
+  for (const auto &entry : right.comparedUntracked) {
+    if (seen.insert(entry).second) {
+      joined.comparedUntracked.push_back(entry);
+    }
+  }
   return joined;
 }
 
