@@ -417,15 +417,31 @@ TEST_CASE("SOP D3: R6.5 a borrowed Copy sequence binds the element and survives 
   REQUIRE(destroys(a, "main") == 1); // the sequence survives the loop
 }
 
-TEST_CASE("SOP D3: R6.2 iterating owned elements binds a borrow of each",
+// Deliverable 4 settles the binder as the element's own type (`e : own&int`,
+// `r : Seq(int)`); REQUIREMENTS4.md R6.2 states the revision.
+TEST_CASE("SOP D3: R6.2 iterating owned elements binds each element as an alias",
           "[SOP][D3][types]") {
   auto a = analyze(R"(
     readElem(p) { return **p; }
     main() { var s, e, acc; s = [alloc 1, alloc 2]; acc = 0;
-      for (e : &s) { acc = acc + readElem(e); } return acc; }
+      for (e : &s) { acc = acc + readElem(&e); } return acc; }
   )");
-  REQUIRE(typeOf(a, "main", "e") == "borrow&own&int");
-  REQUIRE(classOf(a, "main", "e") == "Copy");
+  REQUIRE(typeOf(a, "main", "e") == "own&int");
+  // The binder's type owns, but the binder never does: only s is destroyed.
+  REQUIRE(destroys(a, "main") == 1);
+}
+
+TEST_CASE("SOP D3: R6.2 a nested sequence binds each row as Seq(int)",
+          "[SOP][D3][types]") {
+  auto a = analyze(R"(
+    rowsum(r) { var e, a; a = 0; for (e : r) { a = a + e; } return a; }
+    main() { var g, r, tot; g = [[5, 5], [6]]; tot = 0;
+      for (r : &g) { tot = tot + rowsum(&r); } return tot; }
+  )");
+  REQUIRE(typeOf(a, "main", "r") == "Seq(int)");
+  REQUIRE_THAT(ptype(a), Catch::Matchers::ContainsSubstring(
+                             "rowsum : (borrow&Seq(int)) -> int"));
+  REQUIRE(destroys(a, "main") == 1);
 }
 
 TEST_CASE("SOP D3: R6.1 only a borrowed sequence is iterated",
@@ -456,15 +472,31 @@ TEST_CASE("SOP D3: R6.4 the owner may not be moved while the loop borrows it",
   )", "is moved while the loop borrows it");
 }
 
-TEST_CASE("SOP D3: R6.3 a borrowed binder may be passed on but not stored",
+TEST_CASE("SOP D3: R6.3 a binder over owned elements may be lent but not taken",
           "[SOP][D3][borrows]") {
   rejected(R"(
     main() { var s, e, keep; s = [alloc 1]; for (e : &s) { keep = e; } return 0; }
-  )", "a borrowed binder may not be stored; it may only be passed on");
-  // Reading through it is fine, but *e is the owned element itself.
+  )", "is a loop binder over owned elements");
   rejected(R"(
-    main() { var s, e, x; s = [alloc 1]; for (e : &s) { x = *e; } return 0; }
-  )", "cannot be moved out");
+    take(p) { return *p; }
+    main() { var s, e, x; s = [alloc 1]; x = 0; for (e : &s) { x = take(e); }
+      return x; }
+  )", "may not be taken by value; lend it (&e)");
+  // Reading through it reads the Copy referent.
+  accepted(R"(
+    main() { var s, e, x; s = [alloc 1]; x = 0; for (e : &s) { x = *e; }
+      return x; }
+  )");
+}
+
+TEST_CASE("SOP D3: R6.3 a binder over owned elements is used only in its loop",
+          "[SOP][D3][borrows]") {
+  rejected(R"(
+    main() { var s, e, x; s = [alloc 1]; for (e : &s) { } x = *e; return x; }
+  )", "may be used only inside that loop's body");
+  rejected(R"(
+    main() { var s, e; s = [[1]]; e = [2]; for (e : &s) { } return 0; }
+  )", "may be used only inside that loop's body");
 }
 
 TEST_CASE("SOP D3: R6.3 a Copy binder may be stored", "[SOP][D3][borrows]") {
@@ -479,7 +511,7 @@ TEST_CASE("SOP D3: R6.4 a loop borrow is recorded as lasting for the loop",
   analyze(R"(
     readElem(p) { return **p; }
     main() { var s, e, acc; s = [alloc 1, alloc 2]; acc = 0;
-      for (e : &s) { acc = acc + readElem(e); } return acc; }
+      for (e : &s) { acc = acc + readElem(&e); } return acc; }
   )");
   bool found = false;
   for (const auto &e : BorrowChecker::getLastProvenance()) {

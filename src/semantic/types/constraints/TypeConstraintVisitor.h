@@ -71,11 +71,10 @@ public:
   /*! \brief A borrowed loop whose binder type waits on its element type.
    *
    * `for (e : S)` iterates a borrowed sequence, S : borrow&Seq(T). The binder
-   * is T itself when T is Copy, and borrow&T when T owns something: an owned
-   * element may be lent to the body but not copied out of the sequence. Which
-   * of the two holds is a fact about the *solved* T, so the constraint cannot
-   * be written while constraints are being collected. The loop is recorded
-   * here and TypeInference adds the binder constraint once T is solved.
+   * is T. When T owns something the binder is an alias of an element the
+   * sequence still owns: it may be lent (&e) or read through, never taken.
+   * The loop is recorded here and TypeInference adds the binder constraint
+   * after the function's other constraints, in source order.
    */
   struct DeferredBinder {
     ASTForEachStmt *loop;

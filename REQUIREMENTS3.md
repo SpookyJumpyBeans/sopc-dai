@@ -203,6 +203,12 @@ borrow&Seq(...)*.
 *Tests:* R6.1 (both); handout `iter/reject-owned-iterable`,
 `iter/total-types`.
 
+> *Revised in Deliverable 4 (REQUIREMENTS4 R6.2, R6.5):* the binder has the
+> element type `T` in both cases (`e : own&int`, `r : Seq(int)`), and a binder
+> over owned elements is an alias that is lent (`&e`) or read through, never
+> taken, and used only inside its loop. R6.2 and R6.3 below are the
+> Deliverable 3 rule as first written.
+
 **R6.2: The binder is the element when the element is `Copy`, and a borrow of it
 when the element owns.** `X : T` if `T` is `Copy`. `X : borrow&T` if `T` is
 `Own`. Over `Seq(int)` the binder is `int`. Over `Seq(own&int)` it is

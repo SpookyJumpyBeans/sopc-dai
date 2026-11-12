@@ -146,7 +146,9 @@ main() { var s, n; s = [1, 2]; n = take(s, &s[0]); return n; }""",
     ("elem/reject-store-binder",
      "main() { var s, e, keep; s = [alloc 1]; for (e : &s) { keep = e; } return 0; }",
      ["--pownership"],
-     ("reject", ["a borrowed binder may not be stored; it may only be passed on"])),
+     # Deliverable 4 revised the binder of owned elements to the element's
+     # own type (an alias, lent as &e); see REQUIREMENTS4.md R6.2.
+     ("reject", ["is a loop binder over owned elements"])),
     ("elem/reject-owned-slice",
      "main() { var s, u; s = [alloc 1, alloc 2]; u = s[0:1]; return 0; }",
      ["--pownership"],
@@ -156,11 +158,11 @@ main() { var s, x; s = [alloc 1, alloc 2]; x = readElem(&s[0]); return x; }""",
      ["--pownership"], ("accept", ["main : 1 destroy"])),
     ("elem/readElem-loop-types", """readElem(p) { return **p; }
 main() { var s, e, acc; s = [alloc 1, alloc 2]; acc = 0;
-  for (e : &s) { acc = acc + readElem(e); } return acc; }""", ["--ptype"],
-     ("accept", ["e : borrow&own&int"])),
+  for (e : &s) { acc = acc + readElem(&e); } return acc; }""", ["--ptype"],
+     ("accept", ["e : own&int"])),
     ("elem/readElem-loop", """readElem(p) { return **p; }
 main() { var s, e, acc; s = [alloc 1, alloc 2]; acc = 0;
-  for (e : &s) { acc = acc + readElem(e); } return acc; }""", ["--pownership"],
+  for (e : &s) { acc = acc + readElem(&e); } return acc; }""", ["--pownership"],
      ("accept", ["main : 1 destroy"])),
     ("elem/firstOwn", """readOne(q) { return **q; }
 firstOwn(p) { return readOne(&(*p)[0]); }
@@ -172,7 +174,7 @@ main() { var s, x; s = [alloc 1, alloc 2]; x = readElem(&s[0]); return x; }""",
      ("accept", ["[borrow] 2:56 &s[0] -> approved; direct argument 0 of readElem"])),
     ("borrow/provenance-loop", """readElem(p) { return **p; }
 main() { var s, e, acc; s = [alloc 1, alloc 2]; acc = 0;
-  for (e : &s) { acc = acc + readElem(e); } return acc; }""",
+  for (e : &s) { acc = acc + readElem(&e); } return acc; }""",
      ["--pborrow", "--constraint"],
      ("accept", ["[loop-borrow] 3:11 &s -> approved; for iterable at 3:2"])),
 ]

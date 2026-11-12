@@ -176,8 +176,13 @@ public:
   void checkFunction(ASTFunction *f) {
     current = f;
     aliasNames.clear();
+    loopAliases.clear();
+    loopAliasBinders.clear();
     requirements[f->getDecl()].assign(
         f->getFormals().size(), FunctionEffectSummaries::FormalRequirement{});
+    for (auto *stmt : f->getStmts()) {
+      collectLoopAliasBinders(stmt);
+    }
     for (auto *stmt : f->getStmts()) {
       checkStmt(stmt);
     }
@@ -212,10 +217,34 @@ private:
   ASTFunction *current = nullptr;
   /// Names of alias binders in scope (the arms being checked).
   std::set<std::string> aliasNames;
-  /// SOP: binders of the borrowed loops being checked whose type is a
-  /// borrow (the elements own something). Like a borrow argument, such a
-  /// binder may be passed on but not stored.
-  std::set<std::string> borrowedBinders;
+  /// SOP: binders of the borrowed loops being checked whose element type
+  /// owns. The binder holds the element's value, but the sequence still owns
+  /// it: like an alias binder of `case *p`, it may be lent (&e), read through
+  /// (*e), or inspected (#e, e[i]), never taken or passed by value.
+  std::set<std::string> loopAliases;
+  /// SOP: every name some borrowed loop over owned elements binds in the
+  /// current function, with that loop's line. Outside such a loop the name
+  /// holds an element whose owner may since have released it, so it may not
+  /// be used there at all.
+  std::map<std::string, int> loopAliasBinders;
+
+  bool bindsOwnedElements(ASTForEachStmt *each) {
+    auto binderType =
+        types->getInferredType(each->getBinder(), current->getDecl());
+    return OwnershipClassifier::classifyType(binderType.get()) ==
+           OwnershipClass::Own;
+  }
+
+  void collectLoopAliasBinders(ASTNode *node) {
+    if (auto *each = dynamic_cast<ASTForEachStmt *>(node)) {
+      if (bindsOwnedElements(each)) {
+        loopAliasBinders.emplace(each->getBinder()->getName(), each->getLine());
+      }
+    }
+    for (auto &child : node->getChildren()) {
+      collectLoopAliasBinders(child.get());
+    }
+  }
 
   void checkStmt(ASTStmt *stmt) {
     // SOP: a range loop is a while over int bounds.
@@ -265,8 +294,8 @@ private:
       checkExpr(subject, Ctx::Argument);
     }
 
-    // The binder is the element itself when the element is Copy, and a borrow
-    // of it when the element owns (TypeInference decided which). An element
+    // The binder holds the element. When the element owns, the sequence
+    // still owns it and the binder is an alias for the body. An element
     // type that is still a variable is iterated by value, which is sound only
     // for Copy elements: the call decides.
     auto binderType =
@@ -275,23 +304,17 @@ private:
       requireElements(subject, FunctionEffectSummaries::ElementsIterated,
                       each->getLine());
     }
-    bool borrowed = false;
-    if (auto *ref = dynamic_cast<ReferenceType *>(binderType.get())) {
-      auto mode = std::dynamic_pointer_cast<ReferenceMode>(ref->getMode());
-      borrowed = mode != nullptr &&
-                 mode->getMode() == ReferenceMode::Mode::Borrow;
-    }
-    auto saved = borrowedBinders;
+    auto saved = loopAliases;
     auto savedAliases = aliasNames;
     const auto &name = each->getBinder()->getName();
     aliasNames.erase(name);
-    if (borrowed) {
-      borrowedBinders.insert(name);
+    if (bindsOwnedElements(each)) {
+      loopAliases.insert(name);
     } else {
-      borrowedBinders.erase(name);
+      loopAliases.erase(name);
     }
     checkStmt(each->getBody());
-    borrowedBinders = saved;
+    loopAliases = saved;
     aliasNames = savedAliases;
   }
 
@@ -307,7 +330,12 @@ private:
         // binding names a payload the caller still owns: an alias. Binders are
         // tracked by name and arm because uses resolve by name.
         auto saved = aliasNames;
+        auto savedLoopAliases = loopAliases;
+        auto savedLoopBinders = loopAliasBinders;
         for (auto *binding : arm->getBindings()) {
+          // The arm's binding shadows any loop binder of the same name.
+          loopAliases.erase(binding->getName());
+          loopAliasBinders.erase(binding->getName());
           auto type = types->getInferredType(binding);
           if (borrowed && OwnershipClassifier::classifyType(type.get()) ==
                               OwnershipClass::Own) {
@@ -322,6 +350,8 @@ private:
         }
         checkStmt(arm->getBody());
         aliasNames = saved;
+        loopAliases = savedLoopAliases;
+        loopAliasBinders = savedLoopBinders;
       }
       return;
     }
@@ -371,15 +401,27 @@ private:
             << var->getName() << ").";
         RuleToggles::reject("alias-binder", oss.str());
       }
-      if (ctx == Ctx::Taken && borrowedBinders.count(var->getName()) > 0) {
+      if ((ctx == Ctx::Taken || ctx == Ctx::Argument) &&
+          loopAliases.count(var->getName()) > 0) {
         std::ostringstream oss;
         oss << "Ownership error on line " << var->getLine() << ": '"
             << var->getName()
-            << "' is a borrowed binder: a borrowed binder may not be stored; "
-               "it may only be passed on (as a call argument) or read "
-               "through (*"
-            << var->getName() << ").";
+            << "' is a loop binder over owned elements: it names an element "
+               "the sequence still owns, so it may not be taken by value; "
+               "lend it (&"
+            << var->getName() << ") or read through it.";
         RuleToggles::reject("loop-binder-escape", oss.str());
+      }
+      auto bound = loopAliasBinders.find(var->getName());
+      if (bound != loopAliasBinders.end() &&
+          loopAliases.count(var->getName()) == 0) {
+        std::ostringstream oss;
+        oss << "Ownership error on line " << var->getLine() << ": '"
+            << var->getName()
+            << "' is the binder of a borrowed loop over owned elements (line "
+            << bound->second
+            << ") and may be used only inside that loop's body.";
+        RuleToggles::reject("loop-binder-scope", oss.str());
       }
     } else if (auto *index = dynamic_cast<ASTSeqIndexExpr *>(expr)) {
       // s[i] names one element. Taken by value it would be copied out of the
@@ -419,12 +461,15 @@ private:
       // A lambda body sees only its parameters and function names, so no
       // binder of the enclosing function is in scope there.
       auto savedAliases = aliasNames;
-      auto savedBinders = borrowedBinders;
+      auto savedLoopAliases = loopAliases;
+      auto savedLoopBinders = loopAliasBinders;
       aliasNames.clear();
-      borrowedBinders.clear();
+      loopAliases.clear();
+      loopAliasBinders.clear();
       checkExpr(lambda->getBody(), Ctx::Taken, "lambda result");
       aliasNames = savedAliases;
-      borrowedBinders = savedBinders;
+      loopAliases = savedLoopAliases;
+      loopAliasBinders = savedLoopBinders;
     } else if (auto *deref = dynamic_cast<ASTDeRefExpr *>(expr)) {
       if (ctx == Ctx::Taken || ctx == Ctx::Argument) {
         checkDerefTaken(deref, "move");

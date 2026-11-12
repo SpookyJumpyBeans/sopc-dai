@@ -155,26 +155,25 @@ static bool ownsResource(const TopType *type) {
   return false;
 }
 
-/* Decide every deferred loop binder of one stage, in source order, against
- * the element types solved so far: borrow&T for an element that owns, T
- * otherwise (including a T that is still a variable; a generic body that
- * iterates by value is then held to Copy elements at each call, by the
- * ownership summaries). Each decision is solved before the next, since an
- * outer loop's binder can be what an inner loop iterates. */
+/* Bind every deferred loop binder of one stage, in source order, to its
+ * element type T. Deliverable 4 settles the binder as T whatever T is
+ * (`r : Seq(int)`, `e : own&int`): it holds the element's value, and when T
+ * owns, the binder is an alias of an element the sequence still owns, which
+ * the position rules (BorrowChecker) and the move analysis treat as such. A T
+ * that is still a variable is iterated by value; a generic body is then held
+ * to Copy elements at each call, by the ownership summaries. Each binder is
+ * solved before the next, since an outer loop's binder can be what an inner
+ * loop iterates. */
 static void resolveDeferredBinders(
     Unifier &unifier,
     const std::vector<TypeConstraintVisitor::DeferredBinder> &binders) {
   for (const auto &deferred : binders) {
     auto solved = unifier.inferred(deferred.element);
-    std::shared_ptr<TopType> binderType = deferred.element;
-    if (ownsResource(solved.get())) {
-      binderType = std::make_shared<TopBorrowRef>(deferred.element);
-    }
     SEMANTIC_LOG(2, "type-inference")
         << "loop binder line=" << deferred.loop->getLine()
         << " element=" << *solved
-        << (ownsResource(solved.get()) ? " binder=borrow" : " binder=element");
-    unifier.unify(deferred.binder, binderType);
+        << (ownsResource(solved.get()) ? " binder=alias" : " binder=element");
+    unifier.unify(deferred.binder, deferred.element);
   }
 }
 

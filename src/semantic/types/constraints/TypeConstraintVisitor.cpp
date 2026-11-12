@@ -524,12 +524,13 @@ void TypeConstraintVisitor::endVisit(ASTForRangeStmt *element) {
  *
  * Type rules for "for (X : E) B":
  *   [[E]] = borrow&Seq(T)
- *   [[X]] = T          if T is Copy
- *   [[X]] = borrow&T   if T is Own
+ *   [[X]] = T
  * Only a borrowed sequence is iterated: `for (e : &s)`, or a formal that
  * already holds a borrow. Iterating an owned sequence directly is a type
- * mismatch (Seq against borrow&Seq). The binder rule depends on the solved
- * T, so it is deferred (see DeferredBinder).
+ * mismatch (Seq against borrow&Seq). The binder holds the element itself;
+ * when T owns, the binder is an alias the sequence still owns (see
+ * BorrowChecker). The binder is unified once the function's other
+ * constraints are solved (see DeferredBinder).
  */
 void TypeConstraintVisitor::endVisit(ASTForEachStmt *element) {
   auto elementType = std::make_shared<TopAlpha>(element);

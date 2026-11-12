@@ -43,7 +43,8 @@ const std::vector<std::string> &known() {
       // SOP checks.
       "element-move-out",       // an owned element is lent (&s[i]), not taken
       "slice-owned",            // a copying slice needs Copy elements
-      "loop-binder-escape",     // a borrowed loop binder is only passed on
+      "loop-binder-escape",     // an owned-element binder is lent, not taken
+      "loop-binder-scope",      // an owned-element binder is used in its loop
       "loop-held-borrow",       // a loop may not move the owner it borrows
       "generic-element",        // generic body needs Copy elements; violated
       "element-undecidable",    // generic element access not through a formal
