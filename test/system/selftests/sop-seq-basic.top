@@ -1,0 +1,48 @@
+// SOP D4: sequence literals, length, and indexing (REQUIREMENTS4 R1, R2, R3).
+// Self-checking: exits 0, or reports the failed check with `error`.
+
+// R3.4: &s[i] is the address of element i; writing through it changes s.
+set(p, v) { *p = v; return 0; }
+
+// R1.2: tick(&c, n) checks that it is the n-th call, counted in c.
+tick(c, n) {
+  if (*c != n) error 100 + n;
+  *c = *c + 1;
+  return n;
+}
+
+main() {
+  var s, one, c, t, z, i, sum;
+
+  // R1.1, R2.1, R3.1: elements in order, length n, zero-based index.
+  s = [10, 20, 30];
+  if (#s != 3) error 1;
+  if (s[0] != 10) error 2;
+  if (s[1] != 20) error 3;
+  if (s[2] != 30) error 4;
+
+  // R1.1: the smallest sequence.
+  one = [7];
+  if (#one != 1) error 5;
+  if (one[0] != 7) error 6;
+
+  // R1.2: elements evaluated left to right, each once.
+  c = 0;
+  t = [tick(&c, 0), tick(&c, 1), tick(&c, 2)];
+  if (c != 3) error 7;
+  if (t[2] != 2) error 8;
+
+  // R3.1: any int expression indexes, including a computed one.
+  sum = 0;
+  i = 0;
+  while (3 > i) { sum = sum + s[i]; i = i + 1; }
+  if (sum != 60) error 9;
+  if (s[#s - 1] != 30) error 10;
+
+  // R3.4: a write through an element's address.
+  z = set(&s[1], 99);
+  if (s[1] != 99) error 11;
+  if (#s != 3) error 12;
+
+  return 0;
+}

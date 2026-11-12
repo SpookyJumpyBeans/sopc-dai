@@ -1,0 +1,59 @@
+// SOP D4: iterating a borrowed sequence (REQUIREMENTS4 R6). The binder holds
+// each element's value in index order; over owned elements it is an alias of
+// an element the sequence still owns, lent on with &e, and never released.
+
+total(q) { var e, acc; acc = 0; for (e : q) { acc = acc + e; } return acc; }
+rd(p) { return **p; }
+rowsum(r) { var e, a; a = 0; for (e : r) { a = a + e; } return a; }
+grid(n) { return [[n, n], [n + 1]]; }
+mk(n) { return [alloc n, alloc n + 1]; }
+
+main() {
+  var s, e, b, pos, ok, empty, n, g, r, tot, t, u, acc;
+
+  // R6.3: elements in index order.
+  s = [3, 1, 4, 1, 5];
+  pos = 0; ok = 1;
+  for (e : &s) {
+    if (e != s[pos]) { ok = 0; }
+    pos = pos + 1;
+  }
+  if (ok != 1) error 1;
+  if (pos != 5) error 2;
+  // R6.3: after the loop the binder holds the last element.
+  if (e != 5) error 3;
+
+  // R6.1: a formal that holds a borrow is iterated without another &.
+  if (total(&s) != 14) error 4;
+  // R6.4: the sequence survives its loop.
+  if (#s != 5) error 5;
+
+  // R6.3: an empty sequence runs no iteration; the binder is unchanged.
+  empty = [];
+  n = 0;
+  e = 77;
+  for (e : &empty) { n = n + 1; }
+  if (n != 0) error 6;
+  if (e != 77) error 7;
+  if (#empty != 0) error 8;
+
+  // R6.2: rows of a nested sequence, lent on with &r (the handout's grid).
+  g = grid(5);
+  tot = 0;
+  for (r : &g) { tot = tot + rowsum(&r); }
+  if (tot != 16) error 10;
+
+  // R6.2: owned elements, returned from a function and then moved.
+  t = mk(1);
+  u = t;
+  acc = 0;
+  for (b : &u) { acc = acc + rd(&b); }
+  if (acc + #u != 5) error 11;
+
+  // R6.1: an element's row can be the borrowed subject.
+  acc = 0;
+  for (e : &g[0]) { acc = acc + e; }
+  if (acc != 10) error 12;
+
+  return 0;
+}

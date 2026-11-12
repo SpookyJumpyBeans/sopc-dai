@@ -1,0 +1,86 @@
+// SOP D4: range loops (REQUIREMENTS4 R5): both directions, an empty range, a
+// direction mismatch, the binder during and after the loop, bounds evaluated
+// once, and steps that would pass the largest or smallest integer.
+
+count(c) { *c = *c + 1; return 0; }
+
+main() {
+  var i, n, sum, last, c, z, big, small;
+
+  // R5.3: ascending, default step 1: 0, 1, 2.
+  sum = 0; n = 0;
+  for (i : 0 .. 3) { sum = sum + i; n = n + 1; }
+  if (n != 3) error 1;
+  if (sum != 3) error 2;
+  // R5.6: the binder keeps the last value it was given.
+  if (i != 2) error 3;
+
+  // R5.3: ascending by 3: 0, 3, 6, 9.
+  sum = 0;
+  for (i : 0 .. 10 by 3) { sum = sum + i; }
+  if (sum != 18) error 4;
+  if (i != 9) error 5;
+
+  // R5.3: descending by -2: 5, 3, 1.
+  sum = 0; n = 0;
+  for (i : 5 .. 0 by 0 - 2) { sum = sum + i; n = n + 1; }
+  if (n != 3) error 6;
+  if (sum != 9) error 7;
+  if (i != 1) error 8;
+
+  // R5.3: a direction mismatch runs nothing; R5.6: the binder is unchanged.
+  n = 0;
+  for (i : 5 .. 0) { n = n + 1; }
+  if (n != 0) error 9;
+  if (i != 1) error 10;
+  for (i : 0 .. 5 by 0 - 1) { n = n + 1; }
+  if (n != 0) error 11;
+
+  // R5.3: an empty range (the bounds are equal) runs nothing.
+  i = 42;
+  for (i : 3 .. 3) { n = n + 1; }
+  if (n != 0) error 12;
+  if (i != 42) error 13;
+
+  // R5.1: the end is evaluated once; changing n in the body changes nothing.
+  n = 3; c = 0;
+  for (i : 0 .. n) { n = n + 1; c = c + 1; }
+  if (c != 3) error 14;
+  if (n != 6) error 15;
+
+  // R5.4: assigning the binder does not move the hidden counter.
+  last = 0; c = 0;
+  for (i : 0 .. 5) { i = i + 10; last = i; c = c + 1; }
+  if (c != 5) error 16;
+  if (last != 14) error 17;
+  if (i != 14) error 18;
+
+  // R5.1: each bound is evaluated exactly once (count runs three times).
+  c = 0; n = 0;
+  for (i : count(&c) .. count(&c) + 4 by count(&c) + 2) { n = n + 1; }
+  if (c != 3) error 19;
+  if (n != 2) error 20;
+
+  // R5.5: a step past the largest integer ends the loop instead of wrapping.
+  big = 9223372036854775807;
+  n = 0;
+  for (i : big - 1 .. big by 2) { n = n + 1; }
+  if (n != 1) error 21;
+  n = 0;
+  for (i : big - 3 .. big) { n = n + 1; }
+  if (n != 3) error 22;
+  if (i != big - 1) error 23;
+
+  // R5.5: and past the smallest, going down.
+  small = 0 - big - 1;
+  n = 0;
+  for (i : small + 1 .. small by 0 - 2) { n = n + 1; }
+  if (n != 1) error 24;
+
+  // A loop inside a loop.
+  n = 0;
+  for (i : 0 .. 3) { for (z : 0 .. i) { n = n + 1; } }
+  if (n != 3) error 25;
+
+  return 0;
+}

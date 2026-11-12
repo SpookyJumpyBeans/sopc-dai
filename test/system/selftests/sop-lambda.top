@@ -1,0 +1,53 @@
+// SOP D4: lambdas as values (REQUIREMENTS4 R7), and fold written in SOP.
+
+apply(f, v) { return f(v); }
+adder() { return (x) => x + 10; }
+inc(n) { return n + 1; }
+fold(s, acc, f) { var e; for (e : s) { acc = f(acc, e); } return acc; }
+twice(f, v) { return f(f(v)); }
+
+main() {
+  var g, h, fs, s, add, mul, curried, k, deep, mixed;
+
+  // R7.1: a lambda value is called like a named function.
+  g = (x) => x * 2;
+  h = adder();
+  if (apply(g, 4) != 8) error 1;
+  if (h(1) != 11) error 2;
+  if (((a, b) => a - b)(9, 4) != 5) error 3;
+  if (twice(g, 3) != 12) error 4;
+
+  // R7.1: lambdas and named functions are the same kind of value.
+  fs = [g, h, inc];
+  if (fs[1](5) != 15) error 5;
+  if (fs[2](5) != 6) error 6;
+  if (apply(fs[0], 21) != 42) error 7;
+
+  // fold over a borrowed sequence.
+  s = [1, 2, 3, 4];
+  add = (a, b) => a + b;
+  mul = (a, b) => a * b;
+  if (fold(&s, 0, add) != 10) error 8;
+  if (fold(&s, 1, mul) != 24) error 9;
+  if (fold(&s, 0, (a, b) => a + b * b) != 30) error 10;
+  if (#s != 4) error 11;
+
+  // R7.3: a lambda that names an enclosing lambda's parameter captures its
+  // value when it is created.
+  curried = (x) => (y) => x * 10 + y;
+  k = curried(4);
+  if (k(2) != 42) error 12;
+  if (curried(1)(2) != 12) error 13;
+  if (apply(curried(7), 1) != 71) error 14;
+  deep = (a) => (b) => (c) => a * 100 + b * 10 + c;
+  if (deep(1)(2)(3) != 123) error 15;
+  if (((x) => ((y) => x + y)(10))(1) != 11) error 16;
+
+  // R7.5: closures and plain function values mix in one sequence.
+  mixed = [curried(3), inc, (z) => z];
+  if (mixed[0](5) != 35) error 17;
+  if (mixed[1](5) != 6) error 18;
+  if (mixed[2](5) != 5) error 19;
+
+  return 0;
+}

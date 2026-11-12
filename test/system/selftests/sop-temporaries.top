@@ -1,0 +1,43 @@
+// SOP D4: sequences that are never named (REQUIREMENTS4 R8.7). Each is
+// destroyed by the generated code where it dies; the system harness runs this
+// under the sanitizer with leak detection, so a missing or a second release
+// fails the test.
+
+mk() { return [4, 5, 6]; }
+grid() { return [[1, 2], [3]]; }
+boxes() { return [alloc 4, alloc 5]; }
+rd(p) { return *p; }
+
+main() {
+  var s, x, n, i;
+  s = [1, 2, 3];
+
+  // The handout's three: a call result, a slice, and a literal.
+  x = #mk() + #(s[1:3]) + [7, 8, 9][0];
+  if (x != 12) error 1;
+
+  // A slice of a literal that is never named.
+  x = #([1, 2, 3][0:2]);
+  if (x != 2) error 2;
+
+  // An owned element of an unnamed sequence is still in use by the
+  // enclosing expression: the sequence lives until the statement ends.
+  if (#(grid()[0]) != 2) error 3;
+  if (grid()[1][0] != 3) error 4;
+  if (*(boxes()[1]) != 5) error 5;
+
+  // An element's address lent to a call outlives the index expression.
+  if (rd(&mk()[2]) != 6) error 6;
+
+  // A condition evaluated once per iteration releases its sequence each time.
+  n = 0;
+  while (#mk() > n) { n = n + 1; }
+  if (n != 3) error 7;
+
+  // Range bounds are evaluated once.
+  x = 0;
+  for (i : 0 .. #mk()) { x = x + mk()[i]; }
+  if (x != 15) error 8;
+
+  return s[0] + #s - 4;
+}

@@ -1,0 +1,48 @@
+// SOP D4: order of evaluation (REQUIREMENTS4 R1.2, R3.2, R4.3, R5.1, R6.1).
+// tick(&c, n) returns n and checks that it is the n-th call counted in c, so
+// a part evaluated out of order, twice, or not at all stops the program.
+
+tick(c, n) {
+  if (*c != n) error 100 + n;
+  *c = *c + 1;
+  return n;
+}
+
+// Returns the sequence it is given, counting the call.
+pass(c, n, q) { var z; z = tick(c, n); return q; }
+
+main() {
+  var c, s, x, i, n, t, e;
+
+  // A literal: elements left to right.
+  c = 0;
+  s = [tick(&c, 0) + 10, tick(&c, 1) + 20, tick(&c, 2) + 30];
+  if (c != 3) error 1;
+
+  // An index: the sequence, then the index, each once.
+  c = 0;
+  x = pass(&c, 0, s)[tick(&c, 1)];
+  if (x != 21) error 2;
+  if (c != 2) error 3;
+
+  // A range: lower, upper, step, each once, before the first iteration.
+  c = 0;
+  n = 0;
+  for (i : tick(&c, 0) .. tick(&c, 1) + 3 by tick(&c, 2)) { n = n + 1; }
+  if (c != 3) error 4;
+  if (n != 2) error 5;
+
+  // A slice: the sequence, then the lower bound, then the upper bound.
+  c = 0;
+  s = [1, 2, 3];
+  t = pass(&c, 0, s)[tick(&c, 1):tick(&c, 2) + 1];
+  if (c != 3) error 6;
+  if (#t != 2) error 7;
+
+  // The slice is a sequence of its own: iterating it sees 2 and 3.
+  n = 0;
+  for (e : &t) { n = n + e; }
+  if (n != 5) error 8;
+
+  return 0;
+}

@@ -1,0 +1,55 @@
+// SOP D4: slices (REQUIREMENTS4 R4). A slice is a new sequence copied from a
+// span; it shares no storage with its source.
+
+set(p, v) { *p = v; return 0; }
+
+sEq(p, q) { var eq, i;
+  eq = #*p == #*q;
+  if (eq) { for (i : 0 .. #*p) { if (eq) { eq = (*p)[i] == (*q)[i]; } } }
+  return eq; }
+
+main() {
+  var s, a, b, c, d, all, e, ss, z, x;
+
+  s = [1, 2, 3, 4, 5];
+
+  // R4.1, R4.2: both bounds, either omitted, and an empty span.
+  a = s[1:3];
+  if (#a != 2) error 1;
+  if (a[0] != 2) error 2;
+  if (a[1] != 3) error 3;
+  b = s[:2];
+  if (#b != 2) error 4;
+  if (b[1] != 2) error 5;
+  c = s[3:];
+  if (#c != 2) error 6;
+  if (c[0] != 4) error 7;
+  d = s[2:2];
+  if (#d != 0) error 8;
+
+  // R4.2: s[:] copies the whole sequence; the bounds may be #s itself.
+  all = s[:];
+  if (sEq(&s, &all) == 0) error 9;
+  e = s[5:5];
+  if (#e != 0) error 10;
+
+  // R4.5: no shared storage, in either direction.
+  z = set(&s[0], 99);
+  if (all[0] != 1) error 11;
+  z = set(&all[1], 77);
+  if (s[1] != 2) error 12;
+
+  // A slice of a slice, and of a slice that is never named (R4.6).
+  ss = a[1:];
+  if (#ss != 1) error 13;
+  if (ss[0] != 3) error 14;
+  x = s[1:4][0:2][1];
+  if (x != 3) error 15;
+  if (#(s[0:4][1:3]) != 2) error 16;
+
+  // R4.7: a slice of a literal that is never named.
+  x = #([7, 8, 9][1:]);
+  if (x != 2) error 17;
+
+  return 0;
+}

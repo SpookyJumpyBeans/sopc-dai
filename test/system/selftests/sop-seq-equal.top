@@ -1,0 +1,20 @@
+// SOP D4: comparing sequences element by element, the handout's sEq. A
+// generic comparison of elements reached through borrowed formals holds every
+// caller to Copy elements (REQUIREMENTS4 R9.2).
+
+sEq(p, q) { var eq, i;
+  eq = #*p == #*q;
+  if (eq) { for (i : 0 .. #*p) { if (eq) { eq = (*p)[i] == (*q)[i]; } } }
+  return eq; }
+
+main() { var s, u, t, d, e, x, y;
+  s = [1, 2, 3]; u = s[:]; t = s[0:2]; d = [1, 2, 4]; e = [9, 2, 3];
+  if (sEq(&s, &u) == 0) error 1;
+  if (sEq(&s, &t)) error 2;
+  if (sEq(&t, &s)) error 3;
+  if (sEq(&s, &d)) error 4;
+  if (sEq(&s, &e)) error 5;
+  // Two empty sequences are equal.
+  x = []; y = s[1:1];
+  if (sEq(&x, &y) == 0) error 6;
+  return 0; }

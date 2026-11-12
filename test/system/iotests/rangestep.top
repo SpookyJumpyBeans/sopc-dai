@@ -1,0 +1,4 @@
+// SOP D4: a step read at run time (REQUIREMENTS4 R5.2, R5.3). A negative step
+// against an ascending range runs no iteration; zero is a run-time error
+// (test/system/rterrors/step.top).
+main(k) { var i, n; n = 0; for (i : 0 .. 4 by k) { n = n + 1; } return n; }

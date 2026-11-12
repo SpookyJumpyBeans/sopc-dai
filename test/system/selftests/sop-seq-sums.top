@@ -1,0 +1,41 @@
+// SOP D4: sequences inside sum values, and sum values inside sequences
+// (REQUIREMENTS4 R8.6, R8.9). Releasing either releases what it owns.
+
+type Tree = Leaf | Node(kids);
+type Bag = Empty | Full(boxes);
+type Grid = Rows(rows);
+type Opt = None | Some(v);
+
+size(t) {
+  var n;
+  n = 0;
+  case t of {
+    Leaf -> n = 1;
+    Node(kids) -> n = #kids;
+  }
+  return n;
+}
+
+main() {
+  var t, u, w, s, n, z;
+
+  // A sequence in a payload, consumed by a by-value match.
+  t = Node([1, 2, 3]);
+  if (size(t) != 3) error 1;
+
+  // A payload discarded with _: its sequence of boxes is destroyed by type.
+  u = Full([alloc 1, alloc 2]);
+  n = 0;
+  case u of { Empty -> n = 1; Full(_) -> n = 2; }
+  if (n != 2) error 2;
+
+  // A sum kept to the end of main: destroyed there, sequence and all.
+  w = Rows([[1], [2, 3]]);
+
+  // A sequence of sum values with owned payloads.
+  s = [Some(alloc 7), None, Some(alloc 9)];
+  if (#s != 3) error 3;
+
+  z = 0;
+  return z;
+}

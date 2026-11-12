@@ -1,0 +1,3 @@
+// SOP D4: the first and the last index are in bounds (REQUIREMENTS4 R3.3);
+// one past either end is a run-time error (test/system/rterrors/index.top).
+main(i) { var s; s = [10, 20, 30]; return s[i]; }

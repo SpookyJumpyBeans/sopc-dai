@@ -1,0 +1,41 @@
+// SOP D4: nested sequences (REQUIREMENTS4 R2.2, R3.1, R3.4, R8.6). Each row
+// keeps its own length in its own block, so rows of different lengths
+// coexist. Run under the sanitizer, the program also checks that a sequence
+// of sequences is released row by row.
+
+rowlen(r) { return #*r; }
+cell(r, j) { return (*r)[j]; }
+rowsum(r) { var e, a; a = 0; for (e : r) { a = a + e; } return a; }
+
+main() {
+  var t, sq, r, tot, rows, three;
+
+  t = [[1, 2], [3], [4, 5, 6]];
+  if (#t != 3) error 1;
+  if (rowlen(&t[0]) != 2) error 2;
+  if (rowlen(&t[1]) != 1) error 3;
+  if (rowlen(&t[2]) != 3) error 4;
+  if (cell(&t[1], 0) != 3) error 5;
+  if (cell(&t[2], 2) != 6) error 6;
+
+  // Indexing a row read through the outer sequence.
+  if (t[2][1] != 5) error 7;
+  if (#(t[0]) != 2) error 8;
+
+  // The handout's square: [[1, 2], [3, 4]].
+  sq = [[1, 2], [3, 4]];
+  tot = 0;
+  rows = 0;
+  for (r : &sq) { tot = tot + rowsum(&r); rows = rows + 1; }
+  if (tot != 10) error 9;
+  if (rows != 2) error 10;
+
+  // Three levels.
+  three = [[[1], [2, 3]], [[4, 5, 6]]];
+  if (#three != 2) error 11;
+  if (#(three[0]) != 2) error 12;
+  if (#(three[1][0]) != 3) error 13;
+  if (three[0][1][1] != 3) error 14;
+
+  return 0;
+}

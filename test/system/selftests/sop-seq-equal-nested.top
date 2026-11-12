@@ -1,0 +1,24 @@
+// SOP D4: comparing nested sequences with one comparison per level, the
+// innermost fixed to its element type (the handout's workaround for topc
+// generalizing only non-recursive functions).
+
+rowEq(p, q) { var eq, i;
+  eq = #*p == #*q;
+  if (eq) { for (i : 0 .. #*p) { if (eq) { eq = (*p)[i] + 0 == (*q)[i]; } } }
+  return eq; }
+
+gridEq(p, q) { var eq, i;
+  eq = #*p == #*q;
+  if (eq) { for (i : 0 .. #*p) { if (eq) { eq = rowEq(&(*p)[i], &(*q)[i]); } } }
+  return eq; }
+
+main() { var a, b, c, d;
+  a = [[1, 2], [3]];
+  b = [[1, 2], [3]];
+  c = [[1, 2], [4]];
+  d = [[1, 2]];
+  if (gridEq(&a, &b) == 0) error 1;
+  if (gridEq(&a, &c)) error 2;
+  if (gridEq(&a, &d)) error 3;
+  if (gridEq(&d, &a)) error 4;
+  return 0; }
