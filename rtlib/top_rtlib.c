@@ -41,6 +41,73 @@ void _top_division_error(int64_t line, int64_t overflow) {
 }
 
 /*
+ * SOP run-time checks. Generated code tests an index, slice bounds, or a
+ * range step before using it and calls one of these when the test fails. Each
+ * reports the operation and the source line and exits with status 255, so
+ * the program does nothing after the failing operation.
+ */
+void _top_index_error(int64_t line, int64_t index, int64_t length) {
+  printf("[error] Error: index %" PRId64
+         " is out of bounds for a sequence of length %" PRId64
+         " on line %" PRId64 "\n",
+         index, length, line);
+  exit(-1);
+}
+
+void _top_slice_error(int64_t line, int64_t lower, int64_t upper,
+                      int64_t length) {
+  printf("[error] Error: slice [%" PRId64 ":%" PRId64
+         "] is out of bounds for a sequence of length %" PRId64
+         " on line %" PRId64 "\n",
+         lower, upper, length, line);
+  exit(-1);
+}
+
+void _top_step_error(int64_t line) {
+  printf("[error] Error: range step is zero on line %" PRId64 "\n", line);
+  exit(-1);
+}
+
+/*
+ * SOP closures. A lambda that captures a parameter of an enclosing lambda is
+ * a record of `words` i64 words: its function-table index, then the captured
+ * values. A function value is Copy, so nothing in the program owns a record;
+ * the runtime keeps every record it hands out and releases them all, once,
+ * when the program exits.
+ */
+struct top_closure {
+  struct top_closure *next;
+  int64_t words[];
+};
+
+static struct top_closure *top_closures = NULL;
+
+static void top_release_closures(void) {
+  while (top_closures != NULL) {
+    struct top_closure *next = top_closures->next;
+    free(top_closures);
+    top_closures = next;
+  }
+}
+
+int64_t *_top_closure_new(int64_t words) {
+  static int registered = 0;
+  if (!registered) {
+    atexit(top_release_closures);
+    registered = 1;
+  }
+  struct top_closure *c =
+      calloc(1, sizeof(struct top_closure) + (size_t)words * sizeof(int64_t));
+  if (c == NULL) {
+    printf("[error] Error: out of memory\n");
+    exit(-1);
+  }
+  c->next = top_closures;
+  top_closures = c;
+  return c->words;
+}
+
+/*
  * If the compiled program has no "main" function then one is created
  * that calls this function.
  */
