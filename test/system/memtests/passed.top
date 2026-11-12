@@ -1,0 +1,10 @@
+// Memory matrix: PASSED BY VALUE. size(s) moves s into the callee, whose
+// formal q is destroyed at size's exit; main destroys nothing for s.
+size(q) { return #q; }
+main() {
+  var s, n;
+  s = [1, 2];
+  n = size(s);
+  if (n != 2) error 1;
+  return 0;
+}

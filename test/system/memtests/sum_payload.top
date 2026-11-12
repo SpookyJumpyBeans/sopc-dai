@@ -1,0 +1,17 @@
+// Memory matrix: IN A SUM PAYLOAD. A sequence owned by a sum value is
+// released with it: by the arm that binds it, by the match that discards it,
+// or by the sum's destroy at the owner's exit.
+type Tree = Leaf | Node(kids);
+type Bag = Empty | Full(boxes);
+main() {
+  var t, u, w, n;
+  t = Node([1, 2, 3]);
+  n = 0;
+  case t of { Leaf -> n = 0; Node(kids) -> n = #kids; }
+  if (n != 3) error 1;
+  u = Full([alloc 1, alloc 2]);
+  case u of { Empty -> n = 0; Full(_) -> n = 2; }
+  if (n != 2) error 2;
+  w = Node([4]);
+  return 0;
+}

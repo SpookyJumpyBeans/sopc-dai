@@ -1,0 +1,10 @@
+// Memory matrix: COPIED BY A SLICE. u is a new block; s and u are two owners,
+// each destroyed once at main's exit.
+main() {
+  var s, u, w;
+  s = [1, 2, 3];
+  u = s[:];
+  w = u[1:];
+  if (#s + #u + #w != 8) error 1;
+  return 0;
+}

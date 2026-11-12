@@ -1,0 +1,11 @@
+// Memory matrix: RETURNED. mk builds a sequence and returns it; mk destroys
+// nothing, and main, the new owner, destroys s at its exit.
+mk() { return [1, 2, 3]; }
+relay() { var q; q = mk(); return q; }
+main() {
+  var s, t;
+  s = mk();
+  t = relay();
+  if (#s + #t != 6) error 1;
+  return 0;
+}

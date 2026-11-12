@@ -1,0 +1,11 @@
+// Memory matrix: CLOSURE RECORDS. A lambda that captures is a record made by
+// the runtime; function values are Copy, so the runtime releases every record
+// once, at exit.
+main() {
+  var add, k, i, acc;
+  add = (x) => (y) => x + y;
+  acc = 0;
+  for (i : 0 .. 10) { k = add(i); acc = acc + k(1); }
+  if (acc != 55) error 1;
+  return 0;
+}

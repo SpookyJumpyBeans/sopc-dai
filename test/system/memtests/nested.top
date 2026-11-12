@@ -1,0 +1,11 @@
+// Memory matrix: NESTED. One destroy of m releases each row, then m's block.
+// The loop binders r and e name rows and elements m still owns: nothing frees
+// them when the loops end.
+main() {
+  var m, r, e, acc;
+  m = [[1, 2], [3, 4]];
+  acc = 0;
+  for (r : &m) { for (e : &r) { acc = acc + e; } }
+  if (acc != 10) error 1;
+  return 0;
+}

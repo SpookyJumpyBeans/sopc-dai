@@ -1,0 +1,15 @@
+// Memory matrix: OWNING ITS ELEMENTS. [alloc n, alloc n + 1] is three
+// allocations and one owner; its destroy frees each box, then the block.
+mk(n) { return [alloc n, alloc n + 1]; }
+rd(p) { return **p; }
+main() {
+  var s, t, e, acc, g;
+  s = mk(1);
+  t = s;
+  acc = 0;
+  for (e : &t) { acc = acc + rd(&e); }
+  if (acc + #t != 5) error 1;
+  g = [[alloc 1], [alloc 2, alloc 3]];
+  if (*(g[1][1]) != 3) error 2;
+  return 0;
+}

@@ -1,0 +1,16 @@
+// Memory matrix: NEVER NAMED, WITH OWNED ELEMENTS. What the expression reads
+// from the sequence (an owned row, a box, an element's address) is still in
+// use, so the sequence is destroyed when the statement ends, elements and all.
+grid() { return [[1, 2], [3]]; }
+boxes() { return [alloc 4, alloc 5]; }
+rd(p) { return *p; }
+main() {
+  var x;
+  x = #(grid()[0]);
+  if (x != 2) error 1;
+  x = *(boxes()[1]);
+  if (x != 5) error 2;
+  x = rd(&grid()[1][0]);
+  if (x != 3) error 3;
+  return 0;
+}

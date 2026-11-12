@@ -1,0 +1,9 @@
+// Memory matrix: READ BY THE RETURN VALUE. s is destroyed when main ends and
+// the return value reads it, so the value is computed first and s destroyed
+// after; the other order is a heap-use-after-free.
+first(p) { return (*p)[0]; }
+main() {
+  var s;
+  s = [1, 2, 3];
+  return s[0] + #s + first(&s) - 5;
+}

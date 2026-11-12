@@ -47,6 +47,8 @@ run_system_tests() {
   # shellcheck disable=SC2086 # SYSTEM_TEST_ARGS intentionally supports multiple args.
   RTLIB="${BUILD_DIR}/rtlib" python3 "${SYSTEM_TEST_DIR}/run.py" ${SYSTEM_TEST_ARGS:-} "$@"
   echo "system test suite complete"
+  echo "running the SOP memory tests"
+  TOPDIR="${ROOT_DIR}" "${ROOT_DIR}/bin/run-sop-memory-tests.sh"
 }
 
 run_system_tests="true"
