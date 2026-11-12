@@ -18,6 +18,7 @@
 #include "ASTSumTypeDecl.h"
 #include "TopMu.h"
 #include "TopOwningRef.h"
+#include "TopSeq.h"
 #include "TopSumType.h"
 #include "llvm/Bitcode/BitcodeWriter.h"
 #include "llvm/IR/BasicBlock.h"
@@ -138,6 +139,19 @@ CodeGenVisitor::generate(ASTProgram *program,
       programFunctions.emplace_back(getFunction(func->getName(), ctx));
     }
 
+    // SOP: each lambda takes the next slot after the named functions.
+    declareLambdas(program);
+    std::vector<std::pair<int, llvm::Function *>> lambdaSlots;
+    for (auto &[lambda, fn] : ctx.lambdaFns) {
+      lambdaSlots.emplace_back(ctx.lambdaIndex.at(lambda), fn);
+    }
+    std::sort(lambdaSlots.begin(), lambdaSlots.end());
+    for (auto &slot : lambdaSlots) {
+      programFunctions.emplace_back(slot.second);
+    }
+    funIndex = static_cast<int>(programFunctions.size());
+    ctx.functionTableSize = funIndex;
+
     auto *FunctionOpaquePtrType = llvm::PointerType::get(ctx.llvmContext, 0);
     auto *functionTableType =
         llvm::ArrayType::get(FunctionOpaquePtrType, funIndex);
@@ -206,6 +220,7 @@ CodeGenVisitor::generate(ASTProgram *program,
   for (auto const fn : program->getFunctions()) {
     generate(fn);
   }
+  generateLambdaBodies();
 
   auto resultModule = ctx.bundleModule();
   ctx_ = nullptr;
@@ -312,6 +327,34 @@ llvm::Value *CodeGenVisitor::dispatch(ASTNode *node) {
       result = codegen_.generate(n);
       return false;
     }
+    bool visit(ASTSeqExpr *n) override {
+      result = codegen_.generate(n);
+      return false;
+    }
+    bool visit(ASTSeqLengthExpr *n) override {
+      result = codegen_.generate(n);
+      return false;
+    }
+    bool visit(ASTSeqIndexExpr *n) override {
+      result = codegen_.generate(n);
+      return false;
+    }
+    bool visit(ASTSeqSliceExpr *n) override {
+      result = codegen_.generate(n);
+      return false;
+    }
+    bool visit(ASTForRangeStmt *n) override {
+      result = codegen_.generate(n);
+      return false;
+    }
+    bool visit(ASTForEachStmt *n) override {
+      result = codegen_.generate(n);
+      return false;
+    }
+    bool visit(ASTLambdaExpr *n) override {
+      result = codegen_.generate(n);
+      return false;
+    }
 
   private:
     CodeGenVisitor &codegen_;
@@ -319,6 +362,11 @@ llvm::Value *CodeGenVisitor::dispatch(ASTNode *node) {
 
   DispatchVisitor visitor(*this);
   node->accept(&visitor);
+  // SOP: a statement is complete, so an unnamed sequence still waiting for
+  // its enclosing expression (see releaseTemporary) can be destroyed now.
+  if (dynamic_cast<ASTStmt *>(node) != nullptr) {
+    flushTemporaries();
+  }
   return visitor.result;
 }
 
@@ -407,6 +455,9 @@ llvm::Value *CodeGenVisitor::generate(ASTFunction *node) {
         TheFunction->eraseFromParent();                     // LCOV_EXCL_LINE
         throw InternalError("failed to generate return value"); // LCOV_EXCL_LINE
       }
+      // The return value is computed; now its unnamed sequences, then the
+      // owners, may be released (`return s[0] + #s` reads s first).
+      flushTemporaries();
       for (auto *d : deferredDestroys) {
         emitStmtOrThrow(d);
       }
@@ -566,6 +617,22 @@ llvm::Value *CodeGenVisitor::generate(ASTFunAppExpr *node) {
   auto *funVal = dispatch(node->getFunction());
   if (funVal == nullptr) {
     throw InternalError("failed to generate bitcode for the function");
+  }
+
+  // SOP: once some lambda captures, a function value may be a closure
+  // record, so the call tests which it is. Programs without one (every TOP
+  // program) keep the single table call below.
+  if (ctx.hasClosures) {
+    std::vector<llvm::Value *> args;
+    for (auto const arg : node->getActuals()) {
+      llvm::Value *argVal = dispatch(arg);
+      if (argVal == nullptr) {
+        throw InternalError(                                // LCOV_EXCL_LINE
+            "failed to generate bitcode for the argument"); // LCOV_EXCL_LINE
+      }
+      args.push_back(argVal);
+    }
+    return emitIndirectCall(funVal, args);
   }
 
   auto *zeroV =
@@ -777,6 +844,7 @@ llvm::Value *CodeGenVisitor::generate(ASTWhileStmt *node) {
     }
     CondV = ctx.irBuilder.CreateICmpNE(
         CondV, llvm::ConstantInt::get(CondV->getType(), 0), "loopcond");
+    flushTemporaries(); // the condition runs once per iteration
     ctx.irBuilder.CreateCondBr(CondV, BodyBB, ExitBB);
   }
 
@@ -808,6 +876,7 @@ llvm::Value *CodeGenVisitor::generate(ASTIfStmt *node) {
 
   CondV = ctx.irBuilder.CreateICmpNE(
       CondV, llvm::ConstantInt::get(CondV->getType(), 0), "ifcond");
+  flushTemporaries();
 
   llvm::Function *TheFunction = ctx.irBuilder.GetInsertBlock()->getParent();
   ctx.labelNum++;
@@ -899,6 +968,7 @@ llvm::Value *CodeGenVisitor::generate(ASTReturnStmt *node) {
   LOG_S(1) << "Generating code for " << *node;
   auto &ctx = *ctx_;
   llvm::Value *argVal = dispatch(node->getArg());
+  flushTemporaries();
   return ctx.irBuilder.CreateRet(argVal);
 }
 
@@ -927,6 +997,17 @@ static TopSumType *asSumType(TopType *t) {
   if (auto *mu = dynamic_cast<TopMu *>(t))
     return asSumType(mu->getT().get());
   return nullptr;
+}
+
+// A sequence type, possibly behind a recursive (TopMu) type.
+static bool isSeqType(TopType *t) {
+  if (t == nullptr)
+    return false;
+  if (dynamic_cast<TopSeq *>(t) != nullptr)
+    return true;
+  if (auto *mu = dynamic_cast<TopMu *>(t))
+    return isSeqType(mu->getT().get());
+  return false;
 }
 
 llvm::Function *CodeGenVisitor::getOrCreateSumDestroyFn(TopType *sumTypeRaw,
@@ -1021,6 +1102,14 @@ void CodeGenVisitor::emitDestroyValue(llvm::Value *ptrAsInt, TopType *topType,
   // per-type destroy function (handles recursive types by runtime recursion).
   if (asSumType(topType) != nullptr) {
     auto *fn = getOrCreateSumDestroyFn(topType, ctx);
+    ctx.irBuilder.CreateCall(fn, {ptrAsInt});
+    return;
+  }
+
+  // SOP: a sequence is destroyed by its element type: owned elements first,
+  // then the block (getOrCreateSeqDestroyFn).
+  if (isSeqType(topType)) {
+    auto *fn = getOrCreateSeqDestroyFn(topType, ctx);
     ctx.irBuilder.CreateCall(fn, {ptrAsInt});
     return;
   }
@@ -1223,6 +1312,11 @@ llvm::Value *CodeGenVisitor::generate(ASTCaseStmt *node) {
 
   // Evaluate the case expression (an i64 pointer-as-int).
   llvm::Value *caseExprInt = dispatch(node->getCaseExpr());
+  // SOP: unnamed sequences the scrutinee still reads must outlive every arm,
+  // so they are held back from the arms' own statement ends and released
+  // once, after the merge.
+  auto scrutineeTemporaries = std::move(pendingTemporaries_);
+  pendingTemporaries_.clear();
 
   // Recover the actual pointer.
     auto *caseExprPtr = ctx.irBuilder.CreateIntToPtr(
@@ -1377,6 +1471,9 @@ llvm::Value *CodeGenVisitor::generate(ASTCaseStmt *node) {
     ctx.irBuilder.CreateCall(ctx.freeFun, {boxToFree});
   }
 
+  pendingTemporaries_.insert(pendingTemporaries_.end(),
+                             scrutineeTemporaries.begin(),
+                             scrutineeTemporaries.end());
   return ctx.irBuilder.CreateCall(ctx.nop);
 }
 

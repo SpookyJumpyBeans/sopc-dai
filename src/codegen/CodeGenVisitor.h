@@ -5,6 +5,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 // Forward-declare all AST node types to avoid pulling in AST headers.
 class ASTAllocExpr;
@@ -33,6 +34,13 @@ class ASTReturnStmt;
 class ASTSumCtorExpr;
 class ASTVariableExpr;
 class ASTWhileStmt;
+class ASTSeqExpr;
+class ASTSeqIndexExpr;
+class ASTSeqLengthExpr;
+class ASTSeqSliceExpr;
+class ASTForRangeStmt;
+class ASTForEachStmt;
+class ASTLambdaExpr;
 class SemanticAnalysis;
 class TopType;
 
@@ -92,7 +100,65 @@ public:
   llvm::Value *generate(ASTSumCtorExpr  *node);
   llvm::Value *generate(ASTCaseStmt     *node);
 
+  // SOP (CodeGenSOP.cpp)
+  llvm::Value *generate(ASTSeqExpr       *node);
+  llvm::Value *generate(ASTSeqLengthExpr *node);
+  llvm::Value *generate(ASTSeqIndexExpr  *node);
+  llvm::Value *generate(ASTSeqSliceExpr  *node);
+  llvm::Value *generate(ASTForRangeStmt  *node);
+  llvm::Value *generate(ASTForEachStmt   *node);
+  llvm::Value *generate(ASTLambdaExpr    *node);
+
 private:
+  /*! \brief SOP: an unnamed sequence whose destruction waits for the end of
+   *  the enclosing statement, because what was read from it (an owned
+   *  element, or an element's address) is still in use. */
+  struct PendingTemporary {
+    llvm::Value *value;            ///< the sequence, as an i64
+    std::shared_ptr<TopType> type; ///< its type, which says how to destroy it
+  };
+  std::vector<PendingTemporary> pendingTemporaries_;
+
+  /*! \brief SOP: give every lambda a function-table slot, a function, and
+   *  its capture list. Called before the table is built. */
+  void declareLambdas(ASTProgram *program);
+
+  /*! \brief SOP: emit the body of every lambda declared by declareLambdas. */
+  void generateLambdaBodies();
+
+  /*! \brief SOP: call a function value: a table index, or (only when the
+   *  program has capturing lambdas) a closure record. */
+  llvm::Value *emitIndirectCall(llvm::Value *funVal,
+                                const std::vector<llvm::Value *> &args);
+
+  /*! \brief SOP: true if \p seq is an unnamed sequence the destruction plan
+   *  says dies at the use that reads it. */
+  bool isTemporarySequence(ASTExpr *seq) const;
+
+  /*! \brief SOP: destroy the unnamed sequence \p value (of expression \p seq)
+   *  now, or at the end of the statement if \p deferred. */
+  void releaseTemporary(llvm::Value *value, ASTExpr *seq, bool deferred);
+
+  /*! \brief SOP: destroy every deferred temporary; called where a statement
+   *  (or a loop condition, or a return value) is complete. */
+  void flushTemporaries();
+
+  /*! \brief SOP: branch to a block that calls \p fail with \p failArgs
+   *  (a noreturn runtime error) unless \p ok holds; continue in a new block. */
+  void emitRuntimeCheck(llvm::Value *ok, llvm::Function *fail,
+                        const std::vector<llvm::Value *> &failArgs,
+                        const std::string &label);
+
+  /*! \brief SOP: declare (once) a noreturn runtime error function taking
+   *  \p arity i64 arguments. */
+  llvm::Function *runtimeError(llvm::Function *&slot, const char *name,
+                               unsigned arity);
+
+  /*! \brief SOP: get or generate the destroy function for sequences of
+   *  type \p seqType: each owned element by its type, then the block. */
+  llvm::Function *getOrCreateSeqDestroyFn(TopType *seqType,
+                                          CodeGenContext &ctx);
+
   // The context is created fresh for each top-level generate() call.
   CodeGenContext *ctx_ = nullptr;
   // Set during the top-level generate(); used by generate(ASTDestroyStmt*).

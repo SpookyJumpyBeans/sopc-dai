@@ -55,6 +55,8 @@ const std::vector<std::string> &known() {
       "free-unbound-reference", // free *mk() after the read or write
       "free-unbound-sequence",  // free a sequence temporary after #, [i], [:]
       "division-check",         // divide by zero / overflow is a runtime error
+      "bounds-check",           // s[i] and s[l:u] outside s are runtime errors
+      "range-step-check",       // a range loop with step 0 is a runtime error
   };
   return ids;
 }

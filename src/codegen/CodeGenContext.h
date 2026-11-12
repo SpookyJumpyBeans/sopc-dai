@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+class ASTLambdaExpr;
+
 /*! \struct CodeGenContext
  *  \brief Holds all per-compilation state for TOP code generation.
  *
@@ -44,6 +46,24 @@ struct CodeGenContext {
   // sum type name (e.g. "List" -> @_top_destroy_List).
   std::map<std::string, llvm::Function *> sumDestroyFns;
 
+  // SOP: lazily generated sequence destroy functions, keyed by the element
+  // type as printed (e.g. "own&int" -> @_top_destroy_seq.own&int). Sequences
+  // of Copy elements share one, keyed by the empty string.
+  std::map<std::string, llvm::Function *> seqDestroyFns;
+
+  // SOP: every lambda of the program gets a slot in the function table after
+  // the named functions, and an internal function that computes its body.
+  // A lambda that names a parameter of an enclosing lambda also has captures,
+  // in a fixed order; its value is then a closure record, not a table index.
+  std::map<const ASTLambdaExpr *, int>                      lambdaIndex;
+  std::map<const ASTLambdaExpr *, llvm::Function *>         lambdaFns;
+  std::map<const ASTLambdaExpr *, std::vector<std::string>> lambdaCaptures;
+  // Number of entries in _top_ftable: a function value below this is a table
+  // index, anything else is the address of a closure record.
+  int64_t functionTableSize = 0;
+  // True when some lambda captures; only then do calls test for closures.
+  bool hasClosures = false;
+
   // Global variables emitted into the module
   llvm::GlobalVariable *topFunctionTable = nullptr;
   llvm::GlobalVariable *topNumInputs     = nullptr;
@@ -55,6 +75,10 @@ struct CodeGenContext {
   llvm::Function *outputIntrinsic = nullptr;
   llvm::Function *errorIntrinsic  = nullptr;
   llvm::Function *divisionErrorIntrinsic = nullptr;
+  llvm::Function *indexErrorIntrinsic    = nullptr;
+  llvm::Function *sliceErrorIntrinsic    = nullptr;
+  llvm::Function *stepErrorIntrinsic     = nullptr;
+  llvm::Function *closureNewFun          = nullptr;
   llvm::Function *callocFun       = nullptr;
   llvm::Function *freeFun         = nullptr;
 
