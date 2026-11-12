@@ -1,0 +1,9 @@
+// SOP D4 run-time error: slice bounds must satisfy 0 <= lo <= hi <= #s (R4.4).
+main(lo, hi) {
+  var s, u;
+  s = [1, 2, 3];
+  output #s;
+  u = s[lo:hi];
+  output #u;
+  return 0;
+}

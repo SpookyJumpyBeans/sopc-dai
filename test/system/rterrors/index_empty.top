@@ -1,0 +1,7 @@
+// SOP D4 run-time error: every index of an empty sequence fails (R3.3).
+main(i) {
+  var s;
+  s = [];
+  output #s;
+  return s[i] + 1;
+}

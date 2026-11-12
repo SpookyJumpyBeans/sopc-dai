@@ -1,0 +1,10 @@
+// SOP D4 run-time error: a range loop whose step is zero (R5.2). The loop
+// body never runs, and nothing after the loop runs either.
+main(k) {
+  var i, n;
+  n = 0;
+  output 1;
+  for (i : 0 .. 4 by k) { n = n + 1; output i; }
+  output n;
+  return n;
+}

@@ -1,0 +1,7 @@
+// SOP D4 run-time error: indexing a sequence that is never named (R3.3).
+mk() { return [1, 2]; }
+main(i) {
+  output mk()[0];
+  output mk()[i];
+  return 0;
+}

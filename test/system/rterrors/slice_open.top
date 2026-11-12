@@ -1,0 +1,11 @@
+// SOP D4 run-time error: an omitted bound is 0 or #s, and the slice is
+// checked with it (R4.2, R4.4).
+main(k) {
+  var s, a, b;
+  s = [1, 2, 3];
+  b = s[k:];
+  output #b;
+  a = s[:k];
+  output #a;
+  return 0;
+}

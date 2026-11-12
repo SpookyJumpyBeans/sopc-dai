@@ -7,6 +7,8 @@ Categories
 ----------
     selftests   compile + link + run (.top)
     iotests     compile + link + run with argv, diff stdout
+    rterrors    SOP: run with argv; must stop at a failed run-time check
+                (exit 255, exact stdout, nothing printed after the failure)
     polytests   compile + run; diff --psource --ptype snapshot
     snapshots   diff --psource --ptype output for every selftest
     driver      flag/error-handling smoke tests
@@ -52,6 +54,7 @@ RTLIB    = Path(os.environ.get("RTLIB",   str(ROOT_DIR / "build" / "rtlib")))
 SELFTESTS_DIR = SCRIPT_DIR / "selftests"
 IOTESTS_DIR   = SCRIPT_DIR / "iotests"
 POLYTESTS_DIR = SCRIPT_DIR / "polytests"
+RTERRORS_DIR  = SCRIPT_DIR / "rterrors"
 
 TIMEOUT = 30  # seconds per compiled-program execution
 
@@ -339,6 +342,58 @@ def run_iotest(expected_file: Path, scratch: Path) -> TestResult:
                           f"output mismatch:\n{diff}",
                           time.monotonic() - t0)
 
+    return TestResult(name, True, duration=time.monotonic() - t0)
+
+
+# ---------------------------------------------------------------------------
+# Run-time error test (SOP)
+# ---------------------------------------------------------------------------
+
+def run_rterror(expected_file: Path, scratch: Path) -> TestResult:
+    """A program that must stop at a failing run-time check.
+
+    rterrors/<program>.<case>.expected is the exact stdout and
+    rterrors/<program>.<case>.args the command-line arguments (one line). The
+    run passes when the program exits with status 255, its stdout is exactly
+    the expected text (so nothing was printed after the failing operation),
+    that text ends with the error report, and the sanitizer reports nothing.
+    """
+    program, case = expected_file.stem.split(".", 1)
+    name = f"rterror.{program}.{case}"
+    t0 = time.monotonic()
+
+    src = RTERRORS_DIR / f"{program}.top"
+    bc  = scratch / f"{program}.bc"
+    exe = scratch / program
+    args_file = expected_file.with_suffix(".args")
+    args = args_file.read_text().split() if args_file.exists() else []
+
+    r = _compile(src, bc, SAN_FLAGS)
+    if r.returncode != 0:
+        return TestResult(name, False, f"compile failed:\n{r.stderr.strip()}",
+                          time.monotonic() - t0)
+    r = _link([bc, RTLIB / "top_rtlib.bc"], exe)
+    if r.returncode != 0:
+        return TestResult(name, False, f"link failed:\n{r.stderr.strip()}",
+                          time.monotonic() - t0)
+    try:
+        r = _run([str(exe)] + args, timeout=TIMEOUT, env=LSAN_ENV)
+    except subprocess.TimeoutExpired:
+        return TestResult(name, False, "timeout", time.monotonic() - t0)
+
+    expected = expected_file.read_text()
+    problems = []
+    if r.returncode != 255:
+        problems.append(f"exit status {r.returncode}, expected 255")
+    if r.stdout != expected:
+        problems.append("output mismatch:\n" + _diff_text(r.stdout, expected, name))
+    lines = r.stdout.splitlines()
+    if not lines or not lines[-1].startswith("[error] Error: "):
+        problems.append("the last line printed is not the error report")
+    if "Sanitizer" in r.stderr:
+        problems.append("sanitizer report:\n" + r.stderr.strip()[:2000])
+    if problems:
+        return TestResult(name, False, "\n".join(problems), time.monotonic() - t0)
     return TestResult(name, True, duration=time.monotonic() - t0)
 
 
@@ -900,6 +955,11 @@ def main() -> int:
         for expected in sorted(IOTESTS_DIR.glob("*.expected")):
             d = scratch_root / f"io_{expected.stem}"; d.mkdir()
             _record(run_iotest(expected, d), all_results, args.verbose)
+
+        # ── SOP run-time error tests ──────────────────────────────────────
+        for expected in sorted(RTERRORS_DIR.glob("*.expected")):
+            d = scratch_root / f"rt_{expected.stem}"; d.mkdir()
+            _record(run_rterror(expected, d), all_results, args.verbose)
 
         # ── Polytests ─────────────────────────────────────────────────────
         for src in sorted(POLYTESTS_DIR.glob("*.top")):

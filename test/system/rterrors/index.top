@@ -1,0 +1,10 @@
+// SOP D4 run-time error: an index outside the sequence (REQUIREMENTS4 R3.3).
+// The failing operation is the second output; the third never runs.
+main(i) {
+  var s;
+  s = [10, 20, 30];
+  output s[0];
+  output s[i];
+  output s[2];
+  return 0;
+}

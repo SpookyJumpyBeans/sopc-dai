@@ -1,0 +1,2 @@
+Program output: 3
+[error] Error: slice [0:4] is out of bounds for a sequence of length 3 on line 6

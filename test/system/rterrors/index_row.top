@@ -1,0 +1,10 @@
+// SOP D4 run-time error: a row of a nested sequence is checked against its
+// own length, kept in the row (R2.2, R3.3).
+cell(r, j) { return (*r)[j]; }
+main(j) {
+  var t;
+  t = [[1, 2], [3]];
+  output cell(&t[0], j);
+  output cell(&t[1], j);
+  return 0;
+}

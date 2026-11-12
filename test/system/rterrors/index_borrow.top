@@ -1,0 +1,10 @@
+// SOP D4 run-time error: lending an element (&s[i]) checks the index too
+// (R3.4); the call is never made.
+set(p, v) { *p = v; output v; return 0; }
+main(i) {
+  var s, z;
+  s = [1, 2];
+  z = set(&s[i], 9);
+  output s[0];
+  return 0;
+}

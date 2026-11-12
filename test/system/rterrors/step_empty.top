@@ -1,0 +1,8 @@
+// SOP D4 run-time error: a zero step fails even when the range is empty
+// (R5.2): the step is checked before the first test of the bounds.
+main(k) {
+  var i;
+  i = 5;
+  for (i : 3 .. 3 by k) { output i; }
+  return i;
+}

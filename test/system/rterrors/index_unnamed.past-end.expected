@@ -1,0 +1,2 @@
+Program output: 1
+[error] Error: index 2 is out of bounds for a sequence of length 2 on line 5
