@@ -21,6 +21,7 @@
 #include "ASTForEachStmt.h"
 #include "ASTForRangeStmt.h"
 #include "ASTLambdaExpr.h"
+#include "ASTSeqIndexExpr.h"
 #include "OwnershipClassifier.h"
 #include "TopSeq.h"
 #include "OwnershipTypeRules.h"
@@ -230,6 +231,14 @@ void noteForwards(ASTNode *node, OriginState &state,
             state.comparedReferent.insert(inner.formalIndex);
             continue;
           }
+        }
+        // SOP: an element `s[i]` compared is an element taken by value, and
+        // the position rules already decide that one: a solved Own element is
+        // rejected, and a generic one holds the formal behind `s` to Copy
+        // elements at every call (REQUIREMENTS3 R2.7), or is rejected when no
+        // formal is behind it. That is the requirement == needs.
+        if (dynamic_cast<ASTSeqIndexExpr *>(operand) != nullptr) {
+          continue;
         }
         state.comparedUntracked.push_back({cmp, operand});
       }
