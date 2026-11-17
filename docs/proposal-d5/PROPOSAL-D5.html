@@ -6,88 +6,67 @@
 <!-- Source of PROPOSAL-D5.pdf at the repository root. Print with:
      msedge --headless --no-pdf-header-footer --print-to-pdf=PROPOSAL-D5.pdf PROPOSAL-D5.html -->
 <style>
-  @page { size: letter; margin: 0.35in 0.5in; }
-  body { font: 7.9pt/1.22 "Segoe UI", Helvetica, Arial, sans-serif; color: #000; margin: 0; }
-  h1 { font-size: 12.5pt; margin: 0 0 1pt; }
-  .sub { margin: 0 0 3pt; color: #333; }
-  h2 { font-size: 8.6pt; margin: 3.5pt 0 0.5pt; }
-  p { margin: 0 0 2.5pt; }
-  ul { margin: 0 0 2pt; padding-left: 13pt; }
+  @page { size: letter; margin: 0.5in 0.6in; }
+  body { font: 9.5pt/1.25 "Segoe UI", Helvetica, Arial, sans-serif; color: #000; margin: 0; }
+  h1 { font-size: 13pt; margin: 0 0 1pt; }
+  .sub { margin: 0 0 4pt; color: #333; }
+  h2 { font-size: 10pt; margin: 5pt 0 1pt; }
+  p { margin: 0 0 3pt; }
+  ul { margin: 0 0 3pt; padding-left: 14pt; }
   li { margin: 0 0 1pt; }
-  code, pre { font: 7.2pt/1.16 Consolas, "Courier New", monospace; }
-  pre { margin: 1pt 0 2.5pt; padding: 2pt 5pt; background: #f2f2f2; white-space: pre-wrap; }
+  code, pre { font: 8.6pt/1.2 Consolas, "Courier New", monospace; }
+  pre { margin: 2pt 0 3pt; padding: 2pt 5pt; background: #f2f2f2; white-space: pre-wrap; }
   .two { display: flex; gap: 8pt; }
   .two > div { flex: 1; min-width: 0; }
 </style>
 </head>
 <body>
-<h1>SOP++ Proposal: Language-Informed Optimization of Sequence Accesses</h1>
-<p class="sub">CS 4620 Deliverable 5 &middot; sopc-dai &middot; Direction: language-informed optimization (Integrated band) &middot; two transformations</p>
+<h1>Proposal: Language-Informed Optimization of Sequence Accesses</h1>
+<p class="sub">Boyi Dai &middot; CS 4620 Deliverable 5 &middot; sopc-dai &middot; Integrated band, two transformations</p>
 
 <h2>1. Goal and motivation</h2>
-<p>Deliverable 4 checks every <code>S[i]</code> against <code>#S</code> and gives every slice <code>S[L:U]</code> its own allocation and copy. LLVM cannot remove either one,
-because each sequence reaches it as an <code>i64</code> behind <code>inttoptr</code>, and any call in a loop body, even <code>output</code>, forces it to reload the block and its length.
-We checked this on our D4 output with <code>opt -O2</code> on non-inlined functions. The check in <code>for (i : 0 .. #*s) { output i; a = a + (*s)[i]; }</code> survives,
-and so do the <code>calloc</code> and <code>memcpy</code> for a local slice that is only iterated. SOP knows what LLVM cannot see. <b>A sequence never changes after it is built:</b> it has no element
-assignment, and its length is fixed by the D4 layout. <b>The block a place holds changes only through its owner:</b> D3 rejects assigning to a variable that still owns a value, and overwriting an owned value through a borrow.
-So <code>*p</code> for a borrowed <code>p</code> holds one block for the whole call, and a local <code>x</code> can take a new one only after a move or <code>free</code> of <code>x</code>.</p>
+<p>D4 checks every <code>S[i]</code> against <code>#S</code> and copies every slice. LLVM cannot remove either one. Sequences reach it as <code>i64</code>s, and any call in a loop body forces it to reload the length.
+With <code>opt -O2</code> on our D4 output, the check survives in <code>for (i : 0 .. #*s) { output i; a = a + (*s)[i]; }</code>, and so do the <code>calloc</code> and <code>memcpy</code> of a slice that is only read.
+SOP knows two facts that LLVM does not. First, <b>a sequence never changes after it is built</b>, because SOP has no element assignment. Second, <b>a place gets a new sequence only through its owner</b>:
+D3 rejects reassigning a variable that still owns a value, and it rejects overwriting an owned value through a borrow.</p>
 
 <h2>2. What changes (the language does not)</h2>
-<p>The new driver flag <code>--opt=none|std|sop</code> selects the passes. <code>none</code> is today's <code>--do</code>. <code>std</code> is LLVM's standard <code>-O2</code> pipeline, which replaces the hand-picked passes in <code>Optimizer.cpp</code>.
-<code>sop</code> is <code>std</code> plus the two transformations below, computed from AST and ownership facts during code generation. Without the flag, topc behaves exactly as in D4, so the D4 IR unit tests are unaffected.
-<code>--popt</code> prints one line for every transformation applied or withheld, naming its source line and the fact behind it. Applied sites also carry <code>!sop.opt</code> IR metadata.</p>
-<p><b>T1: bounds-check elimination in canonical range loops.</b> <i>Pattern:</i> <code>for (i : L .. #P) B</code>, with no <code>by</code> or a positive literal step, and an access <code>P[i]</code> in <code>B</code>.
-<code>L</code> is a non-negative literal, and <code>P</code> is the same place the bound reads: a local <code>x</code>, or <code>*p</code> for a borrowed parameter <code>p</code>.
-<i>Legal when</i> <code>B</code> never assigns <code>i</code>, and, for a local <code>x</code>, <code>B</code> never moves or frees <code>x</code>. Those are the only ways its block can change, as section 1 shows.
-<i>Effect:</i> the <code>index.inbounds</code> test and its <code>_top_index_error</code> branch are not emitted, because <code>0 &le; L &le; i &lt; #P</code> at every access.</p>
-<p><b>T2: read-only slice views (copy elision).</b> <i>Pattern:</i> <code>t = P[L:U];</code> for a local <code>t</code>, where every later use of <code>t</code> is a read: <code>#t</code>, <code>t[k]</code>, or <code>for (e : &amp;t)</code>.
-<i>Legal when</i> <code>t</code> is never moved, returned, passed on, reassigned or freed, and the owner of <code>P</code> (a local, or the caller for a borrowed <code>*p</code>) is not moved or freed while <code>t</code> is live.
-The elements are <code>Copy</code> (REQUIREMENTS3 R4.3) and immutable, so a view and a copy cannot be told apart. <i>Effect:</i> the slice's bounds check stays, so its errors are unchanged.
-There is no <code>calloc</code> and no <code>memcpy</code>. <code>t</code> becomes a hidden base and length, and its release is dropped.</p>
+<p>A new flag <code>--opt=none|std|sop</code> selects the optimization level. <code>none</code> means no optimization, <code>std</code> is LLVM's <code>-O2</code>, and <code>sop</code> is <code>-O2</code> plus the two transformations below.
+The default stays as in D4. <code>--popt</code> lists each transformation that was applied or withheld, with its source line and the fact behind it.</p>
+<p><b>T1: bounds-check elimination.</b> In <code>for (i : L .. #P) B</code>, where <code>L</code> is a literal &ge; 0 and the step is absent or a positive literal, the check on <code>P[i]</code> in <code>B</code> is dropped.
+This is legal only when <code>B</code> never assigns <code>i</code> and never moves or frees <code>P</code>'s owner. Under those conditions, <code>0 &le; i &lt; #P</code> holds at every access.</p>
+<p><b>T2: read-only slice views.</b> For <code>t = P[L:U];</code> where <code>t</code> is only read afterwards (through <code>#t</code>, <code>t[k]</code>, or <code>for (e : &amp;t)</code>), no copy is made. Instead, <code>t</code> becomes a base and a length, and it is never released.
+This is legal only when <code>t</code> is never moved, returned or passed on, and <code>P</code>'s owner outlives <code>t</code>. The slice's bounds check stays.</p>
 <div class="two"><div>
-<pre>// accepted and transformed: T1 drops the check, T2 the copy
-sum(s) { var i, a; a = 0;
-  for (i : 0 .. #*s) { output i; a = a + (*s)[i]; }
-  return a; }
-tail(s) { var t, e, a; a = 0; t = (*s)[1:#*s];
-  for (e : &amp;t) { a = a + e; } return a; }</pre>
+<pre>// transformed
+for (i : 0 .. #*s) { output i; a = a + (*s)[i]; }
+t = (*s)[1:#*s]; for (e : &amp;t) { a = a + e; }</pre>
 </div><div>
-<pre>// accepted programs where the compiler must withhold
-for (i : 0 .. #s + 1) { a = a + s[i]; }  // T1: bound
-for (i : 0 .. #s) { a = a + g(s); s = [7];
-                    a = a + s[i]; }   // T1: rebound
-t = s[1:3]; a = g(s); output t[0];  // T2: source moved
-t = s[1:3]; output t[0]; return f(t);  // T2: passed on</pre>
+<pre>// must be withheld (near misses)
+for (i : 0 .. #s + 1) { a = a + s[i]; }
+for (i : 0 .. #s) { a = g(s); s = [7]; a = s[i]; }
+t = s[1:3]; a = g(s); output t[0];   // source moved</pre>
 </div></div>
 
 <h2>3. Claim</h2>
-<p>A bounds check is removed only where the range loop's bounds prove the index in bounds and the indexed place cannot be moved, freed or rebound in the loop body. A slice copy is elided only when the slice is only read and its source outlives it.
-So <code>none</code>, <code>std</code> and <code>sop</code> builds produce the same output, run-time errors, exit status, ownership transfers, and exactly-once releases.</p>
+<p>A check is removed only when the loop bounds prove the index in bounds and the sequence cannot be replaced, and a copy is elided only when the slice is only read and its source outlives it. So all three levels produce the same output, run-time errors, and exactly-once releases.</p>
 
 <h2>4. Compiler phases affected</h2>
-<p><b>Semantic analysis:</b> a new <code>SequenceOptFacts</code> pass over the AST that finds both patterns. It reads the types (the element is <code>Copy</code>), the move-analysis and destruction results (moves, frees, and where <code>t</code> is released), and the borrow modes of formals.
-<b>Code generation:</b> index and slice emission and release in <code>CodeGenSOP.cpp</code>. <b>Optimizer:</b> the standard pipeline. <b>Driver:</b> flags and <code>--popt</code>.
-<b>Runtime:</b> counters for allocations, copied bytes, and executed checks, enabled by <code>TOPC_STATS=1</code>, used by the benchmarks.</p>
+<p>Semantic analysis (a new pass that reads the types and the move, destruction and borrow results), code generation (<code>CodeGenSOP.cpp</code>), the optimizer pipeline, the driver, and runtime counters for the benchmarks.</p>
 
 <h2>5. Test plan</h2>
 <ul>
-<li><b>Positive IR tests</b> (Catch2): T1 removes the check for a local <code>x</code> and for <code>*p</code>. T2 removes <code>calloc</code> and <code>memcpy</code> for a local and for a borrowed source. The <code>--popt</code> lines name the fact used.</li>
-<li><b>Negative near misses</b> (at least 8): bound <code>#s + 1</code>, or <code>#u</code> while indexing <code>s</code>; a negative or variable step; <code>i</code> assigned in the body; the place moved and rebound in the body;
-the slice's source moved while the slice is live; the slice passed on or returned. Each is a bug a plausible wrong implementation would have.
-The out-of-bounds near misses also run as run-time error tests under <code>--opt=sop</code>, so the error must still appear. The source-moved near miss runs under <code>--san</code>.</li>
-<li><b>Differential suite:</b> every existing TOP and SOP selftest, iotest, run-time error test, and the D4 memory tests run under <code>none</code>, <code>std</code> and <code>sop</code>. Output, exit status and error text must match, and the memory tests must stay clean.</li>
-<li><b>Existing TOP feature:</b> TOP programs contain no sequences, so <code>sop</code> and <code>std</code> must emit identical IR for them, and all TOP selftests must pass.</li>
-<li><b>Benchmarks</b> (<code>bin/run-sop-bench.sh</code>, at least 5 programs: prefix sums, windowed sums over slices, row sums of a nested sequence, fold, and binary search, which is a deliberate non-improver).
-Each reports median wall-clock time over repeated runs, plus allocations, copied bytes, and executed bounds checks, for <code>none</code>, <code>std</code> and <code>sop</code>.</li>
+<li><b>Positive IR tests</b> show that the check is gone for a local and for <code>*p</code>, and that <code>calloc</code> and <code>memcpy</code> are gone for a read-only slice.</li>
+<li><b>At least 8 near-miss tests</b>, including the three above, plus a wrong bound sequence, a negative step, <code>i</code> assigned in the body, and a slice that is returned. Near misses that go out of bounds must still report the run-time error.</li>
+<li><b>Differential runs:</b> all existing TOP and SOP tests and the D4 memory tests under <code>none</code>, <code>std</code> and <code>sop</code> must produce the same results. TOP programs must get identical IR from <code>std</code> and <code>sop</code>.</li>
+<li><b>Benchmarks:</b> five programs, including one expected not to improve. Each reports time, allocations, copied bytes, and executed bounds checks at all three levels.</li>
 </ul>
 
 <h2>6. Risks and non-goals</h2>
-<p><b>Risks:</b> T2 changes how every use of <code>t</code> is generated, and it must keep D4's release plan exact when <code>t</code>'s release is dropped. The memory tests and <code>--san</code> runs guard this.
-Speedups may be small where LLVM already folds constant sequences, and the writeup will explain those cases. If the source-liveness condition proves hard to state over the AST, T2 will start with borrowed sources only, which outlive the call by construction.
-<b>Non-goals:</b> no language change; no hoisting or merging of checks outside the canonical loop form; no negative-step loops; no slices of owned elements; no escape analysis or stack allocation.
-No direct-call transformation either: we measured that named calls already become direct calls, because the function table is constant.</p>
+<p><b>Risks:</b> T2 changes how every use of <code>t</code> is generated, and how <code>t</code> is released. If it proves hard, T2 will cover borrowed sources first. Speedups may be small where LLVM already folds constants.
+<b>Non-goals:</b> language changes, negative-step loops, hoisting checks outside the canonical loop, and stack allocation. Direct calls are also out of scope, because LLVM already makes named calls direct.</p>
 
 <h2>7. Size</h2>
-<p><b>Integrated band</b>, about 1,200&ndash;1,500 lines including tests, smaller than D4. It reuses D3's analyses and D4's code generator, and adds one analysis pass, two code-generation paths, flags, runtime counters, tests, and benchmarks.</p>
+<p>Integrated band, about 1,200&ndash;1,500 lines including tests, which is smaller than D4.</p>
 </body>
 </html>
