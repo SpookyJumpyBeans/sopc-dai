@@ -1,0 +1,42 @@
+// Deliverable 5 demo: weekly temperature summaries over a month of readings.
+//
+// The natural way to write this in SOP slices out each week and loops over
+// it. Under Deliverable 4 every slice is a fresh block and a copy, and every
+// access is checked. Compile with --opt=sop and each week becomes a view of
+// the month (no allocation, no copy), and the accesses the loops prove in
+// bounds lose their checks. The output is the same at every level.
+//
+//   topc --popt demo5.top           where each transformation applied, and why
+//   topc --opt=sop demo5.top -o d.bc && clang d.bc build/rtlib/top_rtlib.bc -o d
+//
+// The week is read where it is made. Lending it to a helper (total(&w))
+// would keep the copy: a callee expects a whole sequence block, with its
+// length word in front, and a view has none. See docs/sop-optimization.md.
+
+// One week of the month: a slice that is only read is a view (T2), and the
+// loops over it are proven (T1).
+week(month, k) {
+  var w, i, sum, best, d;
+  w = (*month)[7 * k : 7 * k + 7];
+  sum = 0;
+  for (i : 0 .. #w) { sum = sum + w[i]; }
+  best = 0;
+  for (i : 1 .. #w) {
+    d = w[i] - w[i - 1];
+    if (d > best) { best = d; }
+  }
+  output sum / #w;   // the week's mean
+  output best;       // its largest day-to-day rise
+  return sum;
+}
+
+main() {
+  var month, k, all;
+  month = [12, 14, 13, 17, 19, 18, 16,
+           15, 15, 18, 22, 21, 20, 23,
+           24, 22, 19, 18, 21, 25, 26,
+           23, 20, 17, 16, 18, 19, 15];
+  all = 0;
+  for (k : 0 .. #month / 7) { all = all + week(&month, k); }
+  return all / #month;
+}
