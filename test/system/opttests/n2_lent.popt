@@ -1,0 +1,2 @@
+5:57: T1 applied: removed the bounds check on (*w)[i]: 0 <= i < #(*w) at every access, and *w is borrowed, so its sequence cannot change
+9:2: T2 withheld: kept the copy for w = s[1:3]: w is used as &w at line 10, which may move, lend or keep it
