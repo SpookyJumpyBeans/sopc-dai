@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>WRITEUP-D5</title>
+<!-- Source of WRITEUP-D5.pdf at the repository root. Print with:
+     msedge --headless --no-pdf-header-footer --print-to-pdf=WRITEUP-D5.pdf WRITEUP-D5.html -->
+<style>
+  @page { size: letter; margin: 0.7in 0.75in; }
+  body { font: 10pt/1.38 "Segoe UI", Helvetica, Arial, sans-serif; color: #000; margin: 0; }
+  h1 { font-size: 15pt; margin: 0 0 2pt; }
+  .sub { margin: 0 0 10pt; color: #333; }
+  h2 { font-size: 11.5pt; margin: 14pt 0 3pt; border-bottom: 1px solid #bbb; padding-bottom: 1pt; }
+  h3 { font-size: 10pt; margin: 8pt 0 2pt; }
+  p { margin: 0 0 5pt; }
+  ul, ol { margin: 0 0 5pt; padding-left: 16pt; }
+  li { margin: 0 0 2pt; }
+  code, pre { font: 8.8pt/1.25 Consolas, "Courier New", monospace; }
+  pre { margin: 3pt 0 6pt; padding: 4pt 7pt; background: #f3f3f3; white-space: pre-wrap; }
+  table { border-collapse: collapse; margin: 3pt 0 7pt; font-size: 8.8pt; }
+  th, td { border: 1px solid #bbb; padding: 2pt 5pt; text-align: left; vertical-align: top; }
+  th { background: #eee; }
+  td.n { text-align: right; }
+  .keep { break-inside: avoid; }
+</style>
+</head>
+<body>
+<h1>Deliverable 5 Writeup: Language-Informed Optimization of Sequence Accesses</h1>
+<p class="sub">Boyi Dai &middot; CS 4620 &middot; sopc-dai &middot; Integrated band.
+Requirements: <code>REQUIREMENTS5.md</code>. User documentation: <code>docs/sop-optimization.md</code>. Demo: <code>demo5.top</code>.
+Benchmarks: <code>bench/RESULTS.md</code>.</p>
+
+<h2>1. Summary</h2>
+<p>topc now has optimization levels <code>--opt=none|std|sop</code>. <code>sop</code> applies two transformations that rest on facts
+the SOP analyses already establish and LLVM cannot recover from our IR:</p>
+<ul>
+<li><b>T1, bounds-check elimination:</b> an access <code>P[i]</code> inside <code>for (i : L .. #P)</code> loses its check when the loop proves it in bounds.</li>
+<li><b>T2, read-only slice views:</b> <code>t = P[L:U]</code> becomes a view (base address and length) of <code>P</code>'s block instead of a new block and a copy.</li>
+</ul>
+<p>The two facts: <b>a sequence never changes after it is built</b> (SOP has no element assignment, and the length word is written once), and
+<b>a place gets a new sequence only through its owner</b> (D3 rejects assigning a variable that still owns a value, and overwriting an owned value through a borrow).
+<code>topc --popt</code> prints every decision with its fact or reason, and changed instructions carry <code>!sop.opt</code> metadata.</p>
+<p><b>Result.</b> 25 new programs agree on output, exit status and sanitizer reports across all three levels, and so does every existing selftest, iotest,
+run-time error test and memory test at <code>--opt=sop</code>. 23 unit tests check the decisions and the IR.
+Five controls switch off one legality condition each, and every one is caught. On the window benchmark, T2 cuts 2.46 million allocations and 157 MB of
+copying to one allocation and none, and the median time falls from 101 ms to 18 ms.</p>
+
+<h2>2. Proposal versus what was built</h2>
+<p>The proposal was accepted, with one question: <i>what happens where t is a view on one path and a copy on another?</i> The answer became a requirement
+(R2.2) and three tests. The decision is made once per variable: T2 requires <code>t</code> to be assigned exactly once, by a top-level statement of the
+function, so the slice precedes every use on every path. While answering it I found that D3 already rejects a slice on only one path ("variable 't' is
+assigned on one path and not on another"). Slices on both paths are two assignments, and both stay copies. Tests:
+<code>R2.2 a slice on one path only is rejected before T2 runs</code>, opttests <code>n2_paths</code> (copies on both paths) and <code>t2_paths</code>
+(one view read in both branches and in a loop). The revised <code>PROPOSAL-D5.pdf</code> states the rule.</p>
+<table class="keep">
+<tr><th>Proposal</th><th>Built</th><th>Why</th></tr>
+<tr><td>T1 and T2 as specified, with <code>--opt</code> and <code>--popt</code></td><td>As specified</td><td></td></tr>
+<tr><td>T1 legal when the body "never moves or frees P's owner"</td><td>Stated as "the owner is only read" (allow-list of read forms)</td>
+<td>An allow-list is conservative by construction: any form not listed withholds the transformation.</td></tr>
+<tr><td>Benchmarks report <i>executed</i> bounds checks</td><td>Report the checks <i>left in the optimized IR</i> (a static count), plus allocations, copied bytes, and instructions</td>
+<td>Counting executed checks needs a counter beside each check. That counter is a side effect that changes what <code>-O2</code> may do to the
+check, so <code>std</code> would be measured on different code.</td></tr>
+<tr><td>Runtime counters behind <code>TOPC_STATS=1</code></td><td>Link-time shims (<code>bench/alloc_count.c</code>, <code>--wrap=calloc,memcpy</code>) in a separate counting build</td>
+<td>The timed binaries are then exactly what topc emits, and the runtime library is untouched.</td></tr>
+<tr><td>Not in the proposal</td><td>Controls: <code>TOPC_UNSAFE_DISABLE=opt-*</code> switches off each legality condition</td><td>Shows the near misses actually catch wrong optimizers (section 7).</td></tr>
+<tr><td>Size: 1,200&ndash;1,500 lines with tests</td><td>About 2,100 added lines: 857 in <code>src</code>, 1,280 in tests, scripts and benchmarks</td>
+<td>The test matrix (25 opttests with goldens, a <code>sop</code> run of every suite) grew past the estimate. The compiler part matches it.</td></tr>
+</table>
+<p>The T2 fallback in the proposal (start with borrowed sources only) was not needed: local sources work too.</p>
+
+<h2>3. The invariant and the phases that enforce it</h2>
+<p><b>Invariant.</b> At every access whose check T1 removed, <code>0 &le; i &lt; #P</code> holds for the sequence <code>P</code> holds at that moment.
+Every read of a view <code>t</code> reads the same words a copy would have held, from a block that has not been released. No view is released.</p>
+<p>Three phases cooperate, and the transformations trust the first one:</p>
+<ol>
+<li><b>Semantic analysis (Deliverable 3).</b> Rejects element assignment, assigning an owner that still owns, and overwriting an owned value through a
+borrow. These rules make the two facts true. T1 and T2 add no checks of their own here: if D3 accepted an unsafe program, the transformations would be unsound with it.</li>
+<li><b>SequenceOptFacts</b> (<code>src/semantic/optfacts/SequenceOptFacts.cpp</code>, new). Runs on the analyzed AST after the destruction pass, and decides
+per function, keyed by AST node. <code>rangeLoop</code> checks the loop shape (R1.1), the binder (R1.3), the owner (R1.4) and the place (R1.5).
+<code>sliceAssignment</code> checks the pattern (R2.1), the single top-level assignment (R2.2), the uses of <code>t</code> (R2.3) and the source's
+owner from the slice to the end of the function (R2.4). <code>onlyReads</code> is the allow-list. <code>placeOf</code> uses the inferred type of a formal
+to tell a borrowed <code>*p</code> from an owning one.</li>
+<li><b>Code generation</b> (<code>src/codegen/CodeGenSOP.cpp</code>). <code>generate(ASTSeqIndexExpr*)</code> skips the check for a proven access.
+<code>generateViewSlice</code> evaluates and checks the slice exactly as a copy does, through the shared <code>emitSliceCheck</code>, then stores the
+span's address and length into hidden slots <code>t.view.base</code> and <code>t.view.len</code>. <code>viewOf</code> routes <code>#t</code>,
+<code>t[k]</code> and <code>for (e : &amp;t)</code> to those slots. <code>generate(ASTDestroyStmt*)</code> skips the view's destroy.</li>
+</ol>
+<p><b>What would go wrong without each check.</b> Each case is a program in <code>test/system/opttests</code>:</p>
+<ul>
+<li><b>No owner check (T1):</b> <code>n1_rebound</code> moves <code>s</code> into <code>g(s)</code> in the loop and rebinds it to <code>[7]</code>. With the
+check gone, <code>s[1]</code> reads past the new one-element block instead of stopping.</li>
+<li><b>No place check:</b> <code>n1_other_seq</code> bounds the loop by <code>#u</code> but indexes <code>s</code>, which is shorter, and reads past its end.</li>
+<li><b>No source check (T2):</b> <code>n2_moved</code> frees <code>s</code> while its view is still read: a use after free.</li>
+<li><b>No use check (T2):</b> <code>n2_passed</code> hands the view to <code>f</code>, which reads a slot that holds no block and then frees it.</li>
+</ul>
+
+<h2>4. Intended invariant versus implemented checks</h2>
+<table class="keep">
+<tr><th>Intended</th><th>Implemented as</th><th>Code</th><th>Tests</th></tr>
+<tr><td>The index is the counter, in <code>[L, #P)</code></td><td>Literal <code>L &ge; 0</code>; no step or a positive literal; upper bound <code>#P</code>; binder only read</td>
+<td><code>rangeLoop</code></td><td>R1.1, R1.3; <code>n1_shape</code>, <code>n1_assigned</code>, <code>n1_lent</code></td></tr>
+<tr><td><code>P</code>'s sequence is the same at every access</td><td>Same place as the bound; owner only read (allow-list); a borrowed <code>*p</code> is fixed by D3</td>
+<td><code>placeOf</code>, <code>onlyReads</code></td><td>R1.2, R1.4, R1.5; <code>n1_rebound</code>, <code>n1_other_seq</code></td></tr>
+<tr><td>A view reads what a copy would</td><td>Sequences are immutable (D3); the slice check is the copy's; <code>t[k]</code> is checked against <code>#t</code></td>
+<td><code>generateViewSlice</code>, <code>emitSliceCheck</code></td><td>R2.5; <code>t2_bad_slice</code>, <code>t2_view_index</code></td></tr>
+<tr><td>The viewed block outlives every read</td><td>Source's owner only read from the slice to the end; borrowed sources outlive the call</td>
+<td><code>sliceAssignment</code></td><td>R2.4; <code>n2_moved</code></td></tr>
+<tr><td>The view is never released, the source exactly once</td><td><code>t</code> only read (never moved, lent, returned); its destroy skipped</td>
+<td><code>skipDestroy</code></td><td>R2.3, R2.6; <code>n2_passed</code>, memtest <code>views</code></td></tr>
+<tr><td>View on all paths or none</td><td>One assignment, top-level</td><td><code>sliceAssignment</code></td><td>R2.2; <code>n2_paths</code>, <code>t2_paths</code></td></tr>
+</table>
+<p><b>Where the checks are stronger than the invariant.</b> The allow-list rejects harmless uses: comparing <code>s == u</code>, or copying a borrow
+<code>q = p</code>, withholds T1 although neither can change <code>P</code>. A view lent to a helper (<code>total(&amp;w)</code>) stays a copy although the
+helper only reads it. That is the limitation in section 5.
+<b>Where they rely on something else.</b> The binder-in-a-lambda rule (R1.6) cannot be reached by an accepted program, because SOP lambdas cannot name a
+function's locals; it guards against a future capture feature. Soundness rests on D3. With D3's rules disabled through <code>TOPC_UNSAFE_DISABLE</code>,
+the facts no longer hold.</p>
+
+<h2>5. The main design tradeoff, and one limitation</h2>
+<p><b>Tradeoff: decide on the AST, not in an LLVM pass.</b> The facts that make both transformations valid (ownership, borrows, which variable is a
+place) exist only before code generation. In the IR every value is an <code>i64</code>. An LLVM pass would need that information re-encoded as metadata,
+and every LLVM pass before ours would be free to drop it. Deciding on the AST keeps the facts exact and makes every decision explainable in source terms
+(the <code>--popt</code> lines quote source expressions). The cost: the decision is syntactic. It sees <code>for (i : 0 .. #s)</code> but not an
+equivalent <code>while</code> loop, and it cannot benefit from LLVM's simplifications (a bound computed as <code>n</code> where <code>n = #s</code> is not
+recognized). That is why T1 is restricted to the canonical range loop.</p>
+<p><b>Limitation: a view cannot be lent.</b> A borrowed sequence is passed as the address of a slot holding a block whose word 0 is the length (D4's
+layout). A view has no such block: its length lives in a hidden local, and its elements sit in the middle of the source's block, behind no length word.
+So <code>&amp;t</code>, which every helper call on a sequence needs, keeps <code>t</code> a copy (<code>n2_lent</code>). Removing this limitation needs a
+second representation for borrowed sequences (address and length passed together), which changes every function that takes a borrowed sequence.
+I found this while writing <code>demo5.top</code>: its first version lent each week to a <code>total</code> helper, and <code>--popt</code> reported the
+copy kept. The demo now reads each week where it is made, and its comment says why.</p>
+
+<h2>6. Failure analysis</h2>
+<h3>Bug 1: iterators from two different vectors</h3>
+<p>The first version of the "is <code>t</code> declared with <code>var</code>" test in <code>sliceAssignment</code> was:</p>
+<pre>std::any_of(fn_-&gt;getDeclarations().begin(), fn_-&gt;getDeclarations().end(), ...)</pre>
+<p><code>ASTFunction::getDeclarations()</code> returns a <code>std::vector</code> <i>by value</i>, so <code>begin()</code> and <code>end()</code> came from two
+different temporaries, both destroyed before <code>any_of</code> ran. That is undefined behavior. It compiles cleanly, and depending on the heap it walks
+freed memory: it may happen to give the right answer, crash, or misclassify a parameter as a local. Misclassification is the dangerous case. A slice
+assigned to a parameter would become a "view" whose destroy is skipped, while the parameter's caller-side ownership expects otherwise. I caught it
+reading the code before the first build, and replaced it with a <code>declared_</code> set filled once in the constructor. The lesson: an accessor that
+returns a container by value is a hazard in any expression that takes iterators from it twice. The rule (R2.1) is now covered for unnamed sources by a
+unit test. I could not write an accepted program that reaches the parameter case: assigning a slice to a parameter that already owns a sequence is rejected by D3.</p>
+<h3>Bug 2: a benchmark that seemed to get slower</h3>
+<p>The first benchmark run showed <code>fold</code> at 76 ms with <code>std</code> and 146 ms with <code>sop</code>, although <code>sop</code> only removes
+work. Reading the optimized IR showed the same loop in both, minus the check in <code>sop</code>. Rerunning each binary seven times gave 106&ndash;311 ms
+for the <em>same</em> <code>std</code> binary: the "slowdown" was noise from WSL on a laptop, not the optimizer. The fix was in the measurement, not the
+compiler. The script now runs 11 times and reports the median and the minimum. <code>bench/RESULTS.md</code> calibrates the noise with
+<code>bsearch</code>, whose IR is byte-identical at <code>std</code> and <code>sop</code> yet differs by 120 ms at the median. Without that control I might
+have "fixed" a compiler that was not broken.</p>
+<h3>Smaller ones</h3>
+<p>Two near misses in the first proposal draft (<code>*s = [1]</code>, <code>(*s)[1] = 9</code>) turned out to be programs D3 rejects, so they could not
+be near misses. Checking them led to the immutability fact both transformations now rest on. A first version of the borrowed-loop change computed
+element addresses differently for every loop, not only views. That would have changed the default IR the proposal promised to keep, so the original
+addressing was restored for non-views. Finally, the first full <code>bin/runtests.sh</code> run reported two failing unit tests that do not exist:
+CTest splits test names at <code>;</code>, so <code>R2.6 a view is never released; its source once</code> became two names, neither of which matched
+a Catch2 case. Because <code>runtests.sh</code> stops at the first failing stage, the system tests never ran. The test was renamed.</p>
+
+<h2>7. How the tests catch a plausible incorrect implementation</h2>
+<p>Each near miss is built so that a specific wrong optimizer misbehaves observably, and a control in <code>test/system/run.py</code>
+(<code>OPT_CONTROLS</code>) proves it. The control builds the near miss at <code>--opt=sop</code> with one legality condition switched off, and passes only
+if the run then breaks its expectations:</p>
+<table class="keep">
+<tr><th>Wrong implementation (condition off)</th><th>Near miss</th><th>What the run does instead</th></tr>
+<tr><td>Ignores which sequence is indexed (<code>opt-bound-place</code>)</td><td><code>n1_other_seq</code></td><td>Reads <code>s[3]</code> past the end instead of stopping with the index error</td></tr>
+<tr><td>Ignores assignments to the binder (<code>opt-binder-reads</code>)</td><td><code>n1_assigned</code></td><td>Reads <code>s[3]</code> instead of stopping</td></tr>
+<tr><td>Ignores moves of the owner (<code>opt-owner-reads</code>)</td><td><code>n1_rebound</code></td><td>Reads past the rebound one-element block</td></tr>
+<tr><td>Ignores the source's lifetime (<code>opt-owner-reads</code>)</td><td><code>n2_moved</code></td><td>Use after free, reported by AddressSanitizer</td></tr>
+<tr><td>Ignores how the view is used (<code>opt-view-uses</code>)</td><td><code>n2_passed</code></td><td>The callee reads and frees a slot that holds no block</td></tr>
+</table>
+<p>All five controls pass, so each condition is load-bearing. Every near miss also has a <code>.popt</code> golden, so a change that withholds a
+transformation for the wrong reason fails too. In the other direction, the positive programs and the unit tests (which count
+<code>_top_index_error</code> calls, <code>calloc</code>s and <code>memcpy</code>s in the IR) catch an optimizer that silently stops optimizing.</p>
+
+<h2>8. TOP and SOP programs compile and run as before</h2>
+<ul>
+<li><b>Default unchanged.</b> Without <code>--opt</code> the facts are never handed to code generation (<code>topc.cpp</code>), and the default pipeline is
+the original one. The unit test <code>R3.1 without --opt=sop the D4 code is generated</code> checks that the facts exist but leave no trace in the IR.</li>
+<li><b>Every suite, twice.</b> <code>bin/runtests.sh</code> runs all 788 previous unit tests plus the 23 new ones (811). In <code>run.py</code>, every selftest
+runs at the default level, with <code>-do</code>, and with <code>--opt=sop</code>; every iotest and run-time error test runs at the default level and with
+<code>--opt=sop</code>. All memory tests run at both levels under AddressSanitizer with leak detection.</li>
+<li><b>Byte-identical IR where nothing applies.</b> <code>optsame.*</code> compiles every selftest whose <code>--popt</code> is empty (all TOP programs and
+the SOP programs without candidates) at <code>std</code> and at <code>sop</code>, and requires identical IR.</li>
+<li><b>Same accepted programs.</b> The transformations run after semantic analysis succeeds and change nothing it decides. The rejection tests of earlier
+deliverables pass unchanged.</li>
+</ul>
+<p>Final run (fresh clone of the submitted commit): <b>811/811 unit tests, 579/579 system tests (including 25 opttests at three levels, 5 controls, and every suite again at <code>--opt=sop</code>), 24/24 memory-test runs clean with the leak controls detected, and the D3 and D4 handout replays (36/36 listings, 138/138 runs) unchanged.</b></p>
+
+<h2>9. Evaluation</h2>
+<p>From <code>bench/RESULTS.md</code> (median / minimum ms over 11 runs; allocations and copied bytes per run; checks and instructions left in the IR):</p>
+<table class="keep">
+<tr><th>program</th><th>level</th><th>median</th><th>min</th><th>allocations</th><th>copied bytes</th><th>checks</th><th>insts</th></tr>
+<tr><td>windows</td><td>none</td><td class="n">246</td><td class="n">140</td><td class="n">2,460,001</td><td class="n">157,440,000</td><td class="n">1</td><td class="n">276</td></tr>
+<tr><td></td><td>std</td><td class="n">101</td><td class="n">66</td><td class="n">2,460,001</td><td class="n">157,440,000</td><td class="n">0</td><td class="n">146</td></tr>
+<tr><td></td><td>sop</td><td class="n"><b>18</b></td><td class="n"><b>14</b></td><td class="n"><b>1</b></td><td class="n"><b>0</b></td><td class="n">0</td><td class="n">141</td></tr>
+<tr><td>fold</td><td>none</td><td class="n">267</td><td class="n">114</td><td class="n">1</td><td class="n">0</td><td class="n">1</td><td class="n">266</td></tr>
+<tr><td></td><td>std</td><td class="n">145</td><td class="n">84</td><td class="n">1</td><td class="n">0</td><td class="n">2</td><td class="n">193</td></tr>
+<tr><td></td><td>sop</td><td class="n">142</td><td class="n">65</td><td class="n">1</td><td class="n">0</td><td class="n"><b>0</b></td><td class="n">184</td></tr>
+<tr><td>rows</td><td>std / sop</td><td class="n">7 / 8</td><td class="n">5 / 7</td><td class="n">6 / 6</td><td class="n">0</td><td class="n">0 / 0</td><td class="n">211 / 211</td></tr>
+<tr><td>prefix</td><td>std / sop</td><td class="n">35 / 33</td><td class="n">33 / 32</td><td class="n">1 / 1</td><td class="n">0</td><td class="n">0 / 0</td><td class="n">115 / 115</td></tr>
+<tr><td>bsearch</td><td>std / sop</td><td class="n">228 / 348</td><td class="n">135 / 198</td><td class="n">1 / 1</td><td class="n">0</td><td class="n">2 / 2</td><td class="n">124 / 124</td></tr>
+</table>
+<p><b>Unoptimized versus the standard pipeline.</b> <code>-O2</code> alone roughly halves every time, and removes the checks where everything is inlined and
+the sequence is a literal of known length (<code>windows</code>, <code>rows</code>, <code>prefix</code>). It removes no allocation and no copy, and it keeps
+(and duplicates) the check in <code>fold</code>, where an indirect call hides whether memory changed.</p>
+<p><b>The standard pipeline versus ours.</b> <code>windows</code> is the clear win: T2 removes every per-call allocation and copy, and the time falls 5.6&times;
+at the median. In <code>fold</code>, T1 removes the checks <code>-O2</code> could not, but the indirect call dominates the loop, so the time gain is within
+the noise. <code>rows</code> and <code>prefix</code> do not improve: T1 fires (see <code>--popt</code>), but on code <code>-O2</code> already cleaned up,
+ending with the same instruction counts. <code>bsearch</code> does not improve by design: its index is a computed midpoint, so nothing applies and its IR
+is identical. Its timing gap is the machine's noise, which is why the structural columns, not the times, carry the comparison for the small effects.</p>
+</body>
+</html>
