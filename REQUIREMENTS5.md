@@ -60,7 +60,7 @@ nothing`, `R2.7 T1 applies to a loop over a view of a borrowed source`.
 
 **R0.4: the three levels agree.** Each opttest prints the same output, exits
 with the same status, and draws no sanitizer report at `none`, `std` and
-`sop`. *Tests:* `opttest.*.{none,std,sop}` (24 programs, 7 of them stopping
+`sop`. *Tests:* `opttest.*.{none,std,sop}` (25 programs, 6 of them stopping
 with a run-time error).
 
 ## 1. T1: bounds-check elimination
@@ -106,8 +106,8 @@ as before. *Tests:* `R1.7 only the proven access loses its check`; opttests
 ## 2. T2: read-only slice views
 
 **R2.1: the pattern.** `t = P[L:U]`, with `L` or `U` possibly omitted, where
-`t` is a variable declared with `var` and `P` is a place. A slice of an
-unnamed sequence, or into a parameter, stays a copy. *Tests:* `R2.1 a slice of
+`t` is a variable declared with `var` (not a parameter) and `P` is a place. A slice of an
+unnamed sequence stays a copy. *Tests:* `R2.1 a slice of
 an unnamed sequence is not a view`; opttests `t2_local`, `t2_borrowed`,
 `t2_open`.
 
