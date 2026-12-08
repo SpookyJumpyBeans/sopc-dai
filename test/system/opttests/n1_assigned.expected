@@ -1,0 +1,4 @@
+Program output: 0
+Program output: 1
+Program output: 2
+[error] Error: index 3 is out of bounds for a sequence of length 3 on line 7

@@ -1,0 +1,10 @@
+// A view keeps its own index check unless T1 also proves the access: t[k]
+// with k from the input is checked against #t, not against #s, so t[3] fails
+// although s[3] exists.
+main(k) {
+  var s, t;
+  s = [1, 2, 3, 4, 5];
+  t = s[0:3];
+  output t[0];
+  return t[k];
+}

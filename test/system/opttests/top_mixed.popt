@@ -1,0 +1,2 @@
+13:2: T2 applied: made t a view of s[1:4] with no copy: t is only read (2 uses), and s is only read while t is live
+16:30: T1 applied: removed the bounds check on t[i]: 0 <= i < #t at every access, and t is only read in the loop

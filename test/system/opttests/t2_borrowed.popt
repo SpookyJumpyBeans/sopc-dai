@@ -1,0 +1,2 @@
+6:2: T2 applied: made w a view of (*p)[k:(k+3)] with no copy: w is only read (2 uses), and *p is borrowed for the whole call
+8:30: T1 applied: removed the bounds check on w[i]: 0 <= i < #w at every access, and w is only read in the loop

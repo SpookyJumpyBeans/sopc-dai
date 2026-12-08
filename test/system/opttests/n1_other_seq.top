@@ -1,0 +1,11 @@
+// T1 withheld: the bound is #u but the access is s[i]. u is longer than s, so
+// the check on s[3] must fire. An implementation that compared only the loop
+// shape would read past the end of s here.
+main() {
+  var s, u, i, a;
+  s = [1, 2, 3];
+  u = [1, 2, 3, 4, 5];
+  a = 0;
+  for (i : 0 .. #u) { output i; a = a + s[i]; }
+  return a;
+}

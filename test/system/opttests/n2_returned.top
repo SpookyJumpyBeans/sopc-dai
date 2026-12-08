@@ -1,0 +1,9 @@
+// T2 withheld: the slice is returned, so it outlives the call and its
+// source. A view of a local here would dangle in the caller.
+tailof(s) { var t; t = s[1:#s]; return t; }
+main() {
+  var r;
+  r = tailof([1, 2, 3, 4]);
+  output #r;
+  return r[0];
+}

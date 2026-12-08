@@ -1,0 +1,1 @@
+7:51: T1 withheld: kept the bounds check on s[i]: i is assigned, lent or rebound in the loop at line 7

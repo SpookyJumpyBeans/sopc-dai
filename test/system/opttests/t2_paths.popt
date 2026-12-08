@@ -1,0 +1,1 @@
+10:2: T2 applied: made t a view of s[0:2] with no copy: t is only read (3 uses), and s is only read while t is live

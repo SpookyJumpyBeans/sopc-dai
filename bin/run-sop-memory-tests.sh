@@ -2,7 +2,9 @@
 # Run the SOP memory tests (test/system/memtests, one program per row of the
 # memory-safety matrix in REQUIREMENTS4.md) under AddressSanitizer with leak
 # detection. A test passes when its program exits 0 and the sanitizer prints
-# no report. The script fails if any test fails.
+# no report. Each test runs twice: as compiled by default, and with
+# --opt=sop (Deliverable 5), whose views must release nothing twice and leak
+# nothing. The script fails if any test fails.
 #
 # Before the tests, controls check that the harness can fail at all: matrix
 # programs compiled with a release mechanism switched off
@@ -33,10 +35,12 @@ fi
 WORK=$(mktemp -d)
 trap 'rm -rf "${WORK}"' EXIT
 
-# build <source> <exe> [rules to disable]: compile with --san and link.
+# build <source> <exe> [rules to disable] [topc flags]: compile with --san
+# and link.
 build() {
-  local src=$1 exe=$2 disabled=${3:-}
-  TOPC_UNSAFE_DISABLE="${disabled}" "${TOPC}" --san "${src}" -o "${exe}.bc" \
+  local src=$1 exe=$2 disabled=${3:-} flags=${4:-}
+  # shellcheck disable=SC2086 # flags is empty or one word
+  TOPC_UNSAFE_DISABLE="${disabled}" "${TOPC}" ${flags} --san "${src}" -o "${exe}.bc" \
     2>"${exe}.compile" &&
     "${TOPCLANG}" -w -fsanitize=address "${exe}.bc" "${RTLIB}" -o "${exe}" \
       2>>"${exe}.compile"
@@ -74,10 +78,11 @@ control nested destroy-at-exit "LeakSanitizer"
 
 tests=0
 for src in "${MEM_DIR}"/*.top; do
-  name=$(basename "${src}" .top)
-  exe="${WORK}/${name}"
+for flags in "" "--opt=sop"; do
+  name=$(basename "${src}" .top)${flags:+ (${flags})}
+  exe="${WORK}/$(basename "${src}" .top)${flags:+.sop}"
   tests=$((tests + 1))
-  if ! build "${src}" "${exe}"; then
+  if ! build "${src}" "${exe}" "" "${flags}"; then
     echo "FAIL ${name}: compile or link failed"
     sed 's/^/       /' "${exe}.compile"
     failures=$((failures + 1))
@@ -92,6 +97,7 @@ for src in "${MEM_DIR}"/*.top; do
   else
     echo "ok   ${name}"
   fi
+done
 done
 
 if [ ${failures} -ne 0 ]; then

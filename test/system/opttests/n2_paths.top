@@ -1,0 +1,11 @@
+// The question from the proposal feedback: t is a slice on both paths of an
+// if. The decision is made once per variable, so t is never a view on one
+// path and a copy on the other: it is assigned twice, so it is a copy on
+// both, and is released once whichever path ran.
+main(c) {
+  var s, t;
+  s = [1, 2, 3, 4];
+  if (c > 0) { t = s[0:2]; } else { t = s[2:4]; }
+  output #t;
+  return t[0];
+}

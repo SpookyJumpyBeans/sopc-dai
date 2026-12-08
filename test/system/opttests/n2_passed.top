@@ -1,0 +1,9 @@
+// T2 withheld: t is passed to f, which owns and releases it. A view here
+// would be freed by f although its block belongs to s: an invalid free.
+f(u) { return u[0] + #u; }
+main() {
+  var s, t;
+  s = [5, 6, 7];
+  t = s[1:3];
+  return f(t);
+}

@@ -1,0 +1,13 @@
+// T1 withheld on loop shape: a negative step, a non-literal lower bound, and
+// a step read at run time. All three loops stay in bounds, but nothing the
+// analysis trusts proves it, so every check stays.
+main(k) {
+  var s, i, a, lo;
+  s = [1, 2, 3, 4];
+  a = 0;
+  lo = 1;
+  for (i : 3 .. 0 by -1) { a = a + s[i]; }
+  for (i : lo .. #s) { a = a + s[i]; }
+  for (i : 0 .. #s by k) { a = a + s[i]; }
+  return a;
+}

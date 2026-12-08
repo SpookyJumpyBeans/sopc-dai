@@ -55,6 +55,12 @@ SELFTESTS_DIR = SCRIPT_DIR / "selftests"
 IOTESTS_DIR   = SCRIPT_DIR / "iotests"
 POLYTESTS_DIR = SCRIPT_DIR / "polytests"
 RTERRORS_DIR  = SCRIPT_DIR / "rterrors"
+OPTTESTS_DIR  = SCRIPT_DIR / "opttests"
+
+# Deliverable 5: the optimization levels every opttest must agree across, and
+# the level the other suites are run at a second time.
+OPT_LEVELS = ("none", "std", "sop")
+SOP_OPT = ["--opt=sop"]
 
 TIMEOUT = 30  # seconds per compiled-program execution
 
@@ -263,7 +269,8 @@ def _diff_text(actual: str, expected: str, label: str) -> str:
 def run_selftest(srcfile: Path, scratch: Path,
                  extra_flags: Sequence[str] = ()) -> TestResult:
     """Compile, link, and run a single self-checking program."""
-    suffix = ".do" if "-do" in extra_flags else ""
+    suffix = (".do" if "-do" in extra_flags else "") + \
+             (".sop" if "--opt=sop" in extra_flags else "")
     name = f"selftest.{srcfile.stem}{suffix}"
     t0 = time.monotonic()
 
@@ -299,7 +306,8 @@ def run_selftest(srcfile: Path, scratch: Path,
 # IO test
 # ---------------------------------------------------------------------------
 
-def run_iotest(expected_file: Path, scratch: Path) -> TestResult:
+def run_iotest(expected_file: Path, scratch: Path,
+               extra_flags: Sequence[str] = ()) -> TestResult:
     """Compile, link, run with argv from filename, diff stdout."""
     # expected_file stem: <program>-<arg>.expected  (arg may be empty)
     stem  = expected_file.stem           # e.g. "fib-7"
@@ -307,14 +315,14 @@ def run_iotest(expected_file: Path, scratch: Path) -> TestResult:
     program_name = parts[0]              # e.g. "fib"
     prog_arg     = parts[1] if len(parts) > 1 else ""   # e.g. "7"
 
-    name = f"iotest.{stem}"
+    name = f"iotest.{stem}" + (".sop" if "--opt=sop" in extra_flags else "")
     t0   = time.monotonic()
 
     src = IOTESTS_DIR / f"{program_name}.top"
     bc  = scratch / f"{program_name}.bc"
     exe = scratch / program_name
 
-    r = _compile(src, bc, SAN_FLAGS)
+    r = _compile(src, bc, list(extra_flags) + SAN_FLAGS)
     if r.returncode != 0:
         return TestResult(name, False,
                           f"compile failed:\n{r.stderr.strip()}",
@@ -349,7 +357,8 @@ def run_iotest(expected_file: Path, scratch: Path) -> TestResult:
 # Run-time error test (SOP)
 # ---------------------------------------------------------------------------
 
-def run_rterror(expected_file: Path, scratch: Path) -> TestResult:
+def run_rterror(expected_file: Path, scratch: Path,
+                extra_flags: Sequence[str] = ()) -> TestResult:
     """A program that must stop at a failing run-time check.
 
     rterrors/<program>.<case>.expected is the exact stdout and
@@ -359,7 +368,7 @@ def run_rterror(expected_file: Path, scratch: Path) -> TestResult:
     that text ends with the error report, and the sanitizer reports nothing.
     """
     program, case = expected_file.stem.split(".", 1)
-    name = f"rterror.{program}.{case}"
+    name = f"rterror.{program}.{case}" + (".sop" if "--opt=sop" in extra_flags else "")
     t0 = time.monotonic()
 
     src = RTERRORS_DIR / f"{program}.top"
@@ -368,7 +377,7 @@ def run_rterror(expected_file: Path, scratch: Path) -> TestResult:
     args_file = expected_file.with_suffix(".args")
     args = args_file.read_text().split() if args_file.exists() else []
 
-    r = _compile(src, bc, SAN_FLAGS)
+    r = _compile(src, bc, list(extra_flags) + SAN_FLAGS)
     if r.returncode != 0:
         return TestResult(name, False, f"compile failed:\n{r.stderr.strip()}",
                           time.monotonic() - t0)
@@ -395,6 +404,145 @@ def run_rterror(expected_file: Path, scratch: Path) -> TestResult:
     if problems:
         return TestResult(name, False, "\n".join(problems), time.monotonic() - t0)
     return TestResult(name, True, duration=time.monotonic() - t0)
+
+
+# ---------------------------------------------------------------------------
+# Optimization tests (Deliverable 5)
+# ---------------------------------------------------------------------------
+
+def _build_and_run(src: Path, scratch: Path, tag: str, flags: Sequence[str],
+                   args: Sequence[str], env: Optional[dict] = None):
+    """Compile *src* with *flags* and --san, link, and run it with *args*.
+    Returns (CompletedProcess or None, problem text or None)."""
+    bc = scratch / f"{src.stem}.{tag}.bc"
+    exe = scratch / f"{src.stem}.{tag}"
+    r = _run([str(TOPC)] + list(flags) + SAN_FLAGS + [str(src), "-o", str(bc)],
+             env=env)
+    if r.returncode != 0:
+        return None, f"{tag}: compile failed:\n{r.stderr.strip()}"
+    r = _link([bc, RTLIB / "top_rtlib.bc"], exe)
+    if r.returncode != 0:
+        return None, f"{tag}: link failed:\n{r.stderr.strip()}"
+    try:
+        return _run([str(exe)] + list(args), timeout=TIMEOUT, env=LSAN_ENV), None
+    except subprocess.TimeoutExpired:
+        return None, f"{tag}: timeout"
+
+
+def _opttest_inputs(src: Path):
+    args_file = src.with_suffix(".args")
+    status_file = src.with_suffix(".status")
+    args = args_file.read_text().split() if args_file.exists() else []
+    status = int(status_file.read_text()) if status_file.exists() else 0
+    return args, src.with_suffix(".expected").read_text(), status
+
+
+def _run_problems(r, expected: str, status: int, tag: str) -> List[str]:
+    problems = []
+    if r.returncode != status:
+        problems.append(f"{tag}: exit status {r.returncode}, expected {status}")
+    if r.stdout != expected:
+        problems.append(f"{tag}: output mismatch:\n" +
+                        _diff_text(r.stdout, expected, tag))
+    if "Sanitizer" in r.stderr:
+        problems.append(f"{tag}: sanitizer report:\n" + r.stderr.strip()[:1500])
+    return problems
+
+
+def run_opttest(src: Path, scratch: Path) -> List[TestResult]:
+    """One program of test/system/opttests (REQUIREMENTS5.md).
+
+    opttest.<name>.popt: `topc --popt` prints exactly <name>.popt, the
+    decision for every candidate access and slice with its fact or reason.
+
+    opttest.<name>.<level>, for each of --opt=none, std and sop: the program,
+    built with --san and run with <name>.args, prints exactly <name>.expected,
+    exits with <name>.status (0 if absent), and the sanitizer reports nothing.
+    The three levels therefore agree on output, run-time errors, and
+    exactly-once release.
+    """
+    results = []
+    t0 = time.monotonic()
+    r = _run([str(TOPC), "--popt", str(src)])
+    golden = src.with_suffix(".popt").read_text()
+    name = f"opttest.{src.stem}.popt"
+    if r.returncode != 0:
+        results.append(TestResult(name, False, f"topc failed:\n{r.stderr.strip()}",
+                                  time.monotonic() - t0))
+    elif r.stdout != golden:
+        results.append(TestResult(name, False, "remarks mismatch:\n" +
+                                  _diff_text(r.stdout, golden, name),
+                                  time.monotonic() - t0))
+    else:
+        results.append(TestResult(name, True, duration=time.monotonic() - t0))
+
+    args, expected, status = _opttest_inputs(src)
+    for level in OPT_LEVELS:
+        t0 = time.monotonic()
+        name = f"opttest.{src.stem}.{level}"
+        run, problem = _build_and_run(src, scratch, level, [f"--opt={level}"], args)
+        problems = [problem] if problem else _run_problems(run, expected, status, level)
+        results.append(TestResult(name, not problems, "\n".join(problems),
+                                  time.monotonic() - t0))
+    return results
+
+
+# Each control is an opttest compiled at --opt=sop with one legality condition
+# of SequenceOptFacts switched off (TOPC_UNSAFE_DISABLE): the plausible wrong
+# optimizer the near miss exists to catch. The control passes when the run
+# does NOT meet the program's expectations, i.e. the opttest would fail.
+OPT_CONTROLS = [
+    ("n1_other_seq", "opt-bound-place"),
+    ("n1_assigned", "opt-binder-reads"),
+    ("n1_rebound", "opt-owner-reads"),
+    ("n2_moved", "opt-owner-reads"),
+    ("n2_passed", "opt-view-uses"),
+]
+
+
+def run_opt_controls(scratch: Path) -> List[TestResult]:
+    results = []
+    for program, rule in OPT_CONTROLS:
+        t0 = time.monotonic()
+        name = f"optcontrol.{program}.{rule}"
+        src = OPTTESTS_DIR / f"{program}.top"
+        args, expected, status = _opttest_inputs(src)
+        env = {**os.environ, "TOPC_UNSAFE_DISABLE": rule}
+        run, problem = _build_and_run(src, scratch, f"control-{rule}",
+                                      SOP_OPT, args, env)
+        if problem:
+            results.append(TestResult(name, False, problem, time.monotonic() - t0))
+            continue
+        caught = _run_problems(run, expected, status, "sop")
+        results.append(TestResult(
+            name, bool(caught),
+            "" if caught else f"with {rule} off the program still passed",
+            time.monotonic() - t0))
+    return results
+
+
+def run_opt_unchanged(scratch: Path) -> List[TestResult]:
+    """optsame.<program>: a selftest the transformations do not touch (its
+    `--popt` prints nothing) gets byte-identical IR from --opt=std and
+    --opt=sop. Every TOP program is such a program, so this is the check that
+    the optimizer leaves TOP alone."""
+    results = []
+    for src in sorted(SELFTESTS_DIR.glob("*.top")):
+        t0 = time.monotonic()
+        name = f"optsame.{src.stem}"
+        remarks = _run([str(TOPC), "--popt", str(src)])
+        if remarks.returncode != 0 or remarks.stdout != "":
+            continue
+        ir = {}
+        for level in ("std", "sop"):
+            out = scratch / f"{src.stem}.{level}.ll"
+            r = _run([str(TOPC), f"--opt={level}", "--asm", str(src), "-o", str(out)])
+            ir[level] = out.read_text() if r.returncode == 0 else None
+        same = ir["std"] is not None and ir["std"] == ir["sop"]
+        results.append(TestResult(name, same,
+                                  "" if same else "IR differs between std and sop",
+                                  time.monotonic() - t0))
+    return results
 
 
 # ---------------------------------------------------------------------------
@@ -942,8 +1090,10 @@ def main() -> int:
         for src in sorted(SELFTESTS_DIR.glob("*.top")):
             d_normal = scratch_root / f"{src.stem}_normal"; d_normal.mkdir()
             d_do     = scratch_root / f"{src.stem}_do";     d_do.mkdir()
+            d_sop    = scratch_root / f"{src.stem}_sop";    d_sop.mkdir()
             tasks.append((src, d_normal, []))
             tasks.append((src, d_do,     ["-do"]))
+            tasks.append((src, d_sop,    SOP_OPT))
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
             futs = {pool.submit(run_selftest, s, d, f): None
@@ -955,11 +1105,27 @@ def main() -> int:
         for expected in sorted(IOTESTS_DIR.glob("*.expected")):
             d = scratch_root / f"io_{expected.stem}"; d.mkdir()
             _record(run_iotest(expected, d), all_results, args.verbose)
+            d = scratch_root / f"io_{expected.stem}_sop"; d.mkdir()
+            _record(run_iotest(expected, d, SOP_OPT), all_results, args.verbose)
 
         # ── SOP run-time error tests ──────────────────────────────────────
         for expected in sorted(RTERRORS_DIR.glob("*.expected")):
             d = scratch_root / f"rt_{expected.stem}"; d.mkdir()
             _record(run_rterror(expected, d), all_results, args.verbose)
+            d = scratch_root / f"rt_{expected.stem}_sop"; d.mkdir()
+            _record(run_rterror(expected, d, SOP_OPT), all_results, args.verbose)
+
+        # ── Optimization tests (Deliverable 5) ────────────────────────────
+        for src in sorted(OPTTESTS_DIR.glob("*.top")):
+            d = scratch_root / f"opt_{src.stem}"; d.mkdir()
+            for r in run_opttest(src, d):
+                _record(r, all_results, args.verbose)
+        d = scratch_root / "opt_controls"; d.mkdir()
+        for r in run_opt_controls(d):
+            _record(r, all_results, args.verbose)
+        d = scratch_root / "opt_same"; d.mkdir()
+        for r in run_opt_unchanged(d):
+            _record(r, all_results, args.verbose)
 
         # ── Polytests ─────────────────────────────────────────────────────
         for src in sorted(POLYTESTS_DIR.glob("*.top")):

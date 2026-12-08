@@ -1,0 +1,1 @@
+9:12: T1 applied: removed the bounds check on (*p)[i]: 0 <= i < #(*p) at every access, and *p is borrowed, so its sequence cannot change

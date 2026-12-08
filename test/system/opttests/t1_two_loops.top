@@ -1,0 +1,10 @@
+// T1 applies to each loop on its own: the second loop indexes s by its own
+// binder j, and the first loop's binder i is not involved.
+main() {
+  var s, i, j, a;
+  s = [1, 2, 3];
+  a = 0;
+  for (i : 0 .. #s) { a = a + s[i]; }
+  for (j : 0 .. #s) { a = a * 2 + s[j]; }
+  return a;
+}

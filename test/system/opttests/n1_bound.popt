@@ -1,0 +1,1 @@
+9:26: T1 withheld: kept the bounds check on s[i]: the upper bound (#s+1) is not #P for a local or a borrowed *p

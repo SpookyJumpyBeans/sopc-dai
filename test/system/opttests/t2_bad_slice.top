@@ -1,0 +1,10 @@
+// T2 keeps the slice's bounds check: a view of s[1:k] with k past the end
+// fails exactly like the copy would, before anything is read.
+main(k) {
+  var s, t;
+  s = [1, 2, 3];
+  output 1;
+  t = s[1:k];
+  output t[0];
+  return #t;
+}

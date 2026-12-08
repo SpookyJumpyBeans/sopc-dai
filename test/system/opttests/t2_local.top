@@ -1,0 +1,12 @@
+// T2 applies to a slice of a local: t is only read (#t, t[k], a borrowed
+// loop and the return value), and s is only read while t is live. t gets no
+// block of its own and is never released; s is released once, at exit.
+main() {
+  var s, t, e, a;
+  s = [9, 8, 7, 6, 5];
+  t = s[1:4];
+  a = 0;
+  for (e : &t) { output e; a = a + e; }
+  output #t;
+  return a + t[0] + t[2];
+}

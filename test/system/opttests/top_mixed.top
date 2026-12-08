@@ -1,0 +1,21 @@
+// An existing TOP feature next to the transformations: a sum type matched by
+// case, and an owning pointer, fed by a view and a proven loop. The TOP parts
+// compile as before; only the slice and the loop change.
+type Shape = Square(n) | Rect(w, h);
+area(sh) {
+  var a;
+  case sh of { Square(x) -> a = x * x; Rect(w, h) -> a = w * h; }
+  return a;
+}
+main() {
+  var s, t, i, total, p;
+  s = [1, 2, 3, 4, 5];
+  t = s[1:4];
+  total = 0;
+  for (i : 0 .. #t) {
+    total = total + area(Rect(t[i], 2));
+  }
+  p = alloc total;
+  output *p;
+  return *p + area(Square(3));
+}

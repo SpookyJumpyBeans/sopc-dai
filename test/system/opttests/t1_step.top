@@ -1,0 +1,9 @@
+// T1 applies with a non-zero literal lower bound and a positive literal step:
+// every index visited is in [1, #s).
+main() {
+  var s, i, a;
+  s = [10, 20, 30, 40, 50, 60];
+  a = 0;
+  for (i : 1 .. #s by 2) { output s[i]; a = a + s[i]; }
+  return a;
+}

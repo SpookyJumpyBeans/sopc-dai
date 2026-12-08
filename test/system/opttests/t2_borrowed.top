@@ -1,0 +1,21 @@
+// T2 applies to a slice of a borrowed sequence, once per call: window is
+// called for every start position, and no call allocates. The loop in window
+// is also T1 (its bound is #w and w is only read).
+window(p, k) {
+  var w, i, a;
+  w = (*p)[k : k + 3];
+  a = 0;
+  for (i : 0 .. #w) { a = a + w[i]; }
+  return a;
+}
+main() {
+  var s, k, best, x;
+  s = [4, 1, 7, 3, 9, 2, 6];
+  best = 0;
+  for (k : 0 .. #s - 2) {
+    x = window(&s, k);
+    output x;
+    if (x > best) { best = x; }
+  }
+  return best;
+}

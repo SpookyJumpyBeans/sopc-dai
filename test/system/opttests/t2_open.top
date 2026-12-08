@@ -1,0 +1,10 @@
+// T2 with omitted bounds: s[:2], s[2:] and s[:] are views like any other.
+main() {
+  var s, a, b, c;
+  s = [1, 2, 3, 4];
+  a = s[:2];
+  b = s[2:];
+  c = s[:];
+  output #a; output #b; output #c;
+  return a[1] * 100 + b[0] * 10 + c[3];
+}

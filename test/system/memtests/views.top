@@ -1,0 +1,15 @@
+// Deliverable 5 (REQUIREMENTS5 R2.6, R4.2): views and copies side by side.
+// Under --opt=sop t and w are views and must release nothing; c is still a
+// copy (it is passed to f, which releases it) and s is released once at exit.
+// Built by default every slice is a copy and each is released exactly once.
+f(u) { return #u; }
+win(p, k) { var w; w = (*p)[k : k + 2]; return w[0] + w[1]; }
+main() {
+  var s, t, c, a, k;
+  s = [1, 2, 3, 4, 5];
+  t = s[1:4];
+  c = s[0:2];
+  a = f(c);
+  for (k : 0 .. 3) { a = a + win(&s, k); }
+  return a + t[0] + #t;
+}

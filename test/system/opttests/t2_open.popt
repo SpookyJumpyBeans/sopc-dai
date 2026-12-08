@@ -1,0 +1,3 @@
+5:2: T2 applied: made a a view of s[:2] with no copy: a is only read (2 uses), and s is only read while a is live
+6:2: T2 applied: made b a view of s[2:] with no copy: b is only read (2 uses), and s is only read while b is live
+7:2: T2 applied: made c a view of s[:] with no copy: c is only read (2 uses), and s is only read while c is live

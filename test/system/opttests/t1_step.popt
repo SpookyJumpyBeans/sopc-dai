@@ -1,0 +1,2 @@
+7:34: T1 applied: removed the bounds check on s[i]: 1 <= i < #s at every access, and s is only read in the loop
+7:48: T1 applied: removed the bounds check on s[i]: 1 <= i < #s at every access, and s is only read in the loop

@@ -1,0 +1,10 @@
+// T1 withheld: &i lends the binder to a callee that writes through the
+// borrow, so the index changes behind the loop's back and s[5] must fail.
+bump(q) { *q = *q + 5; return 0; }
+main() {
+  var s, i, a, z;
+  s = [1, 2, 3];
+  a = 0;
+  for (i : 0 .. #s) { output i; z = bump(&i); a = a + s[i]; }
+  return a;
+}

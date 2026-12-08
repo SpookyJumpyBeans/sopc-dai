@@ -1,0 +1,2 @@
+7:2: T2 withheld: kept the copy for t = s[1:4]: t is used as t[0:1] at line 8, which may move, lend or keep it
+8:2: T2 applied: made u a view of t[0:1] with no copy: u is only read (1 use), and t is only read while u is live

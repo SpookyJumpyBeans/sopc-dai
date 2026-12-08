@@ -1,0 +1,10 @@
+// T2 composes with itself only where it is sound: t is the source of another
+// slice, so t is a copy, but u = t[0:1] is only read and t outlives it, so u
+// is a view of the copy.
+main() {
+  var s, t, u;
+  s = [1, 2, 3, 4];
+  t = s[1:4];
+  u = t[0:1];
+  return u[0] * 10 + #t;
+}

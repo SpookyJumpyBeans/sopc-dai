@@ -1,0 +1,14 @@
+// The proposal feedback asked what happens when t is a view on one path and
+// a copy on another. That cannot happen: the one slice is a top-level
+// statement before every use, so t is a view on every path, read here in
+// both branches and in a loop. (A slice on only one path is rejected by D3,
+// and a slice on both paths is two assignments, kept as copies: n2_paths.)
+main(c) {
+  var s, t, a;
+  s = [1, 2, 3, 4];
+  a = 0;
+  t = s[0:2];
+  if (c > 0) { a = t[0] + 20; } else { a = #t; }
+  while (a > 10) { a = a - t[1]; }
+  return a;
+}

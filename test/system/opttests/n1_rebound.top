@@ -1,0 +1,17 @@
+// T1 withheld: g(s) moves s inside the loop and s is rebound to a shorter
+// sequence, so #s at loop entry no longer bounds the index. The check on s[1]
+// must fire. An implementation that ignored moves would read freed or
+// foreign memory.
+g(u) { return #u; }
+main() {
+  var s, i, a;
+  s = [1, 2, 3];
+  a = 0;
+  for (i : 0 .. #s) {
+    output i;
+    a = a + g(s);
+    s = [7];
+    a = a + s[i];
+  }
+  return a;
+}

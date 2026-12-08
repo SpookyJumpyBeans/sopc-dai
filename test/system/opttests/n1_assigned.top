@@ -1,0 +1,9 @@
+// T1 withheld: the binder is assigned in the body, so the index is no longer
+// the counter. At i = 2 the access is s[3], which must fail.
+main() {
+  var s, i, a;
+  s = [1, 2, 3];
+  a = 0;
+  for (i : 0 .. #s) { output i; i = i + 1; a = a + s[i]; }
+  return a;
+}

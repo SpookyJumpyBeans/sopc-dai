@@ -1,0 +1,10 @@
+// T2 with an empty view, s[3:3] at the end of s: its loop runs no iteration
+// and its length is 0.
+main() {
+  var s, t, e, a;
+  s = [1, 2, 3];
+  t = s[3:3];
+  a = 7;
+  for (e : &t) { a = a + e; }
+  return a + #t;
+}

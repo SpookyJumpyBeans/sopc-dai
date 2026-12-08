@@ -1,0 +1,13 @@
+// T1 applies: the owner s is a local that the loop only reads, and the bound
+// is #s itself. The output in the body is a call, which is what keeps LLVM
+// from proving the access in bounds on its own.
+main() {
+  var s, i, a;
+  s = [3, 1, 4, 1, 5];
+  a = 0;
+  for (i : 0 .. #s) {
+    output s[i];
+    a = a + s[i];
+  }
+  return a;
+}
