@@ -69,6 +69,30 @@ void Optimizer::optimize(llvm::Module *theModule, bool asan) {
   }
 }
 
+void Optimizer::optimizeStandard(llvm::Module *theModule, bool asan) {
+  LOG_S(1) << "Optimizing program " << theModule->getName().str() << " at -O2";
+
+  llvm::PassBuilder passBuilder;
+  llvm::LoopAnalysisManager loopAnalysisManager;
+  llvm::FunctionAnalysisManager functionAnalysisManager;
+  llvm::CGSCCAnalysisManager cgsccAnalysisManager;
+  llvm::ModuleAnalysisManager moduleAnalysisManager;
+  passBuilder.registerModuleAnalyses(moduleAnalysisManager);
+  passBuilder.registerCGSCCAnalyses(cgsccAnalysisManager);
+  passBuilder.registerFunctionAnalyses(functionAnalysisManager);
+  passBuilder.registerLoopAnalyses(loopAnalysisManager);
+  passBuilder.crossRegisterProxies(loopAnalysisManager, functionAnalysisManager,
+                                   cgsccAnalysisManager, moduleAnalysisManager);
+
+  llvm::ModulePassManager modulePassManager =
+      passBuilder.buildPerModuleDefaultPipeline(llvm::OptimizationLevel::O2);
+  modulePassManager.run(*theModule, moduleAnalysisManager);
+
+  if (asan) {
+    instrumentAddressSanitizer(theModule);
+  }
+}
+
 void Optimizer::instrumentAddressSanitizer(llvm::Module *theModule) {
   LOG_S(1) << "Instrumenting with AddressSanitizer";
   // The pass instruments only functions that carry the sanitize_address

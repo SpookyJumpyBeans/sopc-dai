@@ -15,6 +15,7 @@
 #include "InternalError.h"
 #include "OwnershipClassifier.h"
 #include "SemanticAnalysis.h"
+#include "SequenceOptFacts.h"
 #include "ASTSumTypeDecl.h"
 #include "TopMu.h"
 #include "TopOwningRef.h"
@@ -389,6 +390,7 @@ llvm::Value *CodeGenVisitor::generate(ASTFunction *node) {
       llvm::BasicBlock::Create(ctx.llvmContext, "entry", TheFunction);
   ctx.irBuilder.SetInsertPoint(BB);
   ctx.namedValues.clear();
+  viewSlots_.clear();
 
   auto *zeroV =
       llvm::ConstantInt::get(llvm::Type::getInt64Ty(ctx.llvmContext), 0);
@@ -770,6 +772,14 @@ llvm::Value *CodeGenVisitor::generate(ASTAssignStmt *node) {
   LOG_S(1) << "Generating code for " << *node;
   auto &ctx = *ctx_;
 
+  // Deliverable 5 (T2): `t = P[L:U]` with t a view stores no sequence in t.
+  if (optFacts() != nullptr) {
+    if (const std::string *view = optFacts()->viewDef(node)) {
+      return generateViewSlice(dynamic_cast<ASTSeqSliceExpr *>(node->getRHS()),
+                               *view);
+    }
+  }
+
   ctx.lValueGen = true;
   llvm::Value *lValue = dispatch(node->getLHS());
   ctx.lValueGen = false;
@@ -1123,6 +1133,11 @@ void CodeGenVisitor::emitDestroyValue(llvm::Value *ptrAsInt, TopType *topType,
 llvm::Value *CodeGenVisitor::generate(ASTDestroyStmt *node) {
   LOG_S(1) << "Generating code for " << *node;
   auto &ctx = *ctx_;
+
+  // Deliverable 5 (T2): a view owns nothing; its source's owner releases it.
+  if (optFacts() != nullptr && optFacts()->skipDestroy(node)) {
+    return ctx.irBuilder.CreateCall(ctx.nop);
+  }
 
   ensureFreeDecl(ctx);
 

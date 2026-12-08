@@ -7,6 +7,7 @@
 
 #include <cstdlib>
 #include "SemanticAnalysis.h"
+#include "SequenceOptFacts.h"
 #include "ConstraintRenderer.h"
 #include "SemanticError.h"
 #include "TypeConstraintCollectVisitor.h"
@@ -83,6 +84,16 @@ static cl::opt<std::string>
         cl::init(""), cl::cat(TOPcat));
 static cl::opt<bool> disopt("do", cl::desc("disable bitcode optimization"),
                             cl::cat(TOPcat));
+// Deliverable 5: optimization levels and the SOP sequence transformations.
+static cl::opt<std::string> optLevel(
+    "opt",
+    cl::desc("optimization level: none (as --do), std (LLVM -O2), or sop "
+             "(-O2 plus bounds-check elimination and slice views)"),
+    cl::value_desc("none|std|sop"), cl::init(""), cl::cat(TOPcat));
+static cl::opt<bool> popt(
+    "popt",
+    cl::desc("print where the SOP sequence transformations apply, or why not"),
+    cl::cat(TOPcat));
 // Developer-only: disable ownership checks or safety mechanisms to measure
 // whether the test suites notice (test/system/soundness/adequacy.py).
 static cl::opt<std::string> unsafeDisable(
@@ -525,9 +536,17 @@ int main(int argc, char *argv[]) {
     std::exit(EXIT_FAILURE);
   }
 
+  const bool wantsOptRemarks = popt.getValue();
+  const std::string level = optLevel.getValue();
+  if (!level.empty() && level != "none" && level != "std" && level != "sop") {
+    std::cerr << "topc: error: invalid --opt level '" << level
+              << "' (expected: none|std|sop)\n";
+    std::exit(EXIT_FAILURE);
+  }
+
   const bool hasInspectionRequest =
       wantsSource || wantsAst || wantsSymbols || wantsTypes || wantsCallGraph ||
-      wantsCFG || wantsOwnership || wantsBorrow;
+      wantsCFG || wantsOwnership || wantsBorrow || wantsOptRemarks;
 
   if (wantsConstraint && !hasInspectionRequest) {
     std::cerr << "topc: error: --constraint requires one of --ptype, --pcallgraph, "
@@ -570,7 +589,8 @@ int main(int argc, char *argv[]) {
 
   const bool compileFlagsRequested =
       outputfile.getNumOccurrences() > 0 || emitHrAsm.getNumOccurrences() > 0 ||
-      disopt.getNumOccurrences() > 0 || emitSan.getNumOccurrences() > 0;
+      disopt.getNumOccurrences() > 0 || emitSan.getNumOccurrences() > 0 ||
+      optLevel.getNumOccurrences() > 0;
   const bool compileRequested = !hasInspectionRequest || compileFlagsRequested;
 
   loguru::g_preamble = false;
@@ -812,19 +832,39 @@ int main(int argc, char *argv[]) {
         }
       }
 
+      if (wantsOptRemarks) {
+        ensureOwnershipResult();
+        SemanticAnalysis results(symTable, cfgs, typeResults, callGraph,
+                                 ownershipClassifier, functionEffectSummaries,
+                                 destructionPlan);
+        SequenceOptFacts::analyze(ast.get(), &results)->print(std::cout);
+      }
+
       if (compileRequested) {
         ensureOwnershipResult();
         auto analysisResults = std::make_shared<SemanticAnalysis>(
           symTable, cfgs, typeResults, callGraph, ownershipClassifier,
           functionEffectSummaries, destructionPlan);
 
+        // Deliverable 5: --opt=sop hands code generation the facts that let
+        // it drop proven bounds checks and give read-only slices no copy.
+        std::unique_ptr<SequenceOptFacts> optFacts;
+        if (level == "sop") {
+          optFacts = SequenceOptFacts::analyze(ast.get(), analysisResults.get());
+          analysisResults->setSequenceOptFacts(optFacts.get());
+        }
+
         auto llvmModule = CodeGenerator::generate(ast.get(), analysisResults.get(),
                                                   sourceFile);
 
-        if (!disopt) {
+        if (disopt || level == "none") {
+          if (emitSan) {
+            Optimizer::instrumentAddressSanitizer(llvmModule.get());
+          }
+        } else if (level == "std" || level == "sop") {
+          Optimizer::optimizeStandard(llvmModule.get(), emitSan);
+        } else {
           Optimizer::optimize(llvmModule.get(), emitSan);
-        } else if (emitSan) {
-          Optimizer::instrumentAddressSanitizer(llvmModule.get());
         }
 
         if (emitHrAsm) {

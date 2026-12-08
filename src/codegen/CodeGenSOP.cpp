@@ -21,6 +21,7 @@
 #include "OwnershipClassifier.h"
 #include "RuleToggles.h"
 #include "SemanticAnalysis.h"
+#include "SequenceOptFacts.h"
 #include "TopMu.h"
 #include "TopSeq.h"
 
@@ -31,6 +32,7 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Intrinsics.h"
+#include "llvm/IR/Metadata.h"
 #include "llvm/IR/Verifier.h"
 
 #include "loguru.hpp"
@@ -339,6 +341,10 @@ llvm::Value *CodeGenVisitor::generate(ASTSeqLengthExpr *node) {
   auto &ctx = *ctx_;
   ctx.lValueGen = false;
 
+  if (const ViewSlots *view = viewOf(node)) {
+    return ctx.irBuilder.CreateLoad(i64Type(ctx), view->len, "view.len");
+  }
+
   llvm::Value *seq = dispatch(node->getOperand());
   if (seq == nullptr) {
     throw InternalError("failed to generate bitcode for the operand of #");
@@ -358,6 +364,32 @@ llvm::Value *CodeGenVisitor::generate(ASTSeqIndexExpr *node) {
   auto &ctx = *ctx_;
   bool wantAddress = ctx.lValueGen;
   ctx.lValueGen = false;
+  // Deliverable 5 (T1): the loop around this access proves it in bounds.
+  bool unchecked = optFacts() != nullptr && optFacts()->uncheckedIndex(node);
+
+  // Deliverable 5 (T2): an element of a view is word k of the viewed span.
+  if (const ViewSlots *view = viewOf(node)) {
+    llvm::Value *index = dispatch(node->getIndex());
+    if (index == nullptr) {
+      throw InternalError("failed to generate bitcode for an index expression");
+    }
+    auto *base = ctx.irBuilder.CreateIntToPtr(
+        ctx.irBuilder.CreateLoad(i64Type(ctx), view->base, "view.base"),
+        ptrType(ctx), "view.ptr");
+    if (!unchecked && RuleToggles::enabled("bounds-check")) {
+      auto *len = ctx.irBuilder.CreateLoad(i64Type(ctx), view->len, "view.len");
+      auto *inBounds = ctx.irBuilder.CreateICmpULT(index, len, "index.inbounds");
+      emitRuntimeCheck(inBounds,
+                       runtimeError(ctx.indexErrorIntrinsic, "_top_index_error", 3),
+                       {int64(ctx, node->getLine()), index, len}, "index");
+    }
+    auto *address = ctx.irBuilder.CreateInBoundsGEP(i64Type(ctx), base, {index},
+                                                    "view.elem.addr");
+    auto *element = ctx.irBuilder.CreateLoad(i64Type(ctx), address, "view.elem");
+    markOptimized(element, unchecked ? "T1+T2: view element, bounds proven"
+                                     : "T2: view element, no copy");
+    return element;
+  }
 
   llvm::Value *seq = dispatch(node->getSeq());
   llvm::Value *index = dispatch(node->getIndex());
@@ -366,7 +398,7 @@ llvm::Value *CodeGenVisitor::generate(ASTSeqIndexExpr *node) {
   }
   auto *block = seqBlock(seq, ctx);
 
-  if (RuleToggles::enabled("bounds-check")) {
+  if (!unchecked && RuleToggles::enabled("bounds-check")) {
     auto *len = seqLength(block, ctx);
     auto *inBounds = ctx.irBuilder.CreateICmpULT(index, len, "index.inbounds");
     emitRuntimeCheck(inBounds,
@@ -385,6 +417,9 @@ llvm::Value *CodeGenVisitor::generate(ASTSeqIndexExpr *node) {
   }
 
   auto *element = ctx.irBuilder.CreateLoad(i64Type(ctx), address, "seq.elem");
+  if (unchecked) {
+    markOptimized(element, "T1: bounds check removed, 0 <= i < #P");
+  }
   if (temporary) {
     // A Copy element is a value of its own; an owned one is still S's, and is
     // used by the enclosing expression (#, [ ], *), so S waits for it.
@@ -420,16 +455,7 @@ llvm::Value *CodeGenVisitor::generate(ASTSeqSliceExpr *node) {
     upper = len;
   }
 
-  if (RuleToggles::enabled("bounds-check")) {
-    auto *lowOk = ctx.irBuilder.CreateICmpSGE(lower, int64(ctx, 0), "slice.lo.ok");
-    auto *orderOk = ctx.irBuilder.CreateICmpSLE(lower, upper, "slice.order.ok");
-    auto *highOk = ctx.irBuilder.CreateICmpSLE(upper, len, "slice.hi.ok");
-    auto *ok = ctx.irBuilder.CreateAnd(
-        ctx.irBuilder.CreateAnd(lowOk, orderOk), highOk, "slice.inbounds");
-    emitRuntimeCheck(ok,
-                     runtimeError(ctx.sliceErrorIntrinsic, "_top_slice_error", 4),
-                     {int64(ctx, node->getLine()), lower, upper, len}, "slice");
-  }
+  emitSliceCheck(node, lower, upper, len);
 
   auto *count = ctx.irBuilder.CreateSub(upper, lower, "slice.len");
   auto *copy = allocateSequence(count, ctx);
@@ -443,6 +469,99 @@ llvm::Value *CodeGenVisitor::generate(ASTSeqSliceExpr *node) {
     releaseTemporary(seq, node->getSeq(), false); // copied: S may die now
   }
   return ctx.irBuilder.CreatePtrToInt(copy, i64Type(ctx), "slice.value");
+}
+
+void CodeGenVisitor::emitSliceCheck(ASTSeqSliceExpr *node, llvm::Value *lower,
+                                    llvm::Value *upper, llvm::Value *len) {
+  if (!RuleToggles::enabled("bounds-check")) {
+    return;
+  }
+  auto &ctx = *ctx_;
+  auto *lowOk = ctx.irBuilder.CreateICmpSGE(lower, int64(ctx, 0), "slice.lo.ok");
+  auto *orderOk = ctx.irBuilder.CreateICmpSLE(lower, upper, "slice.order.ok");
+  auto *highOk = ctx.irBuilder.CreateICmpSLE(upper, len, "slice.hi.ok");
+  auto *ok = ctx.irBuilder.CreateAnd(ctx.irBuilder.CreateAnd(lowOk, orderOk),
+                                     highOk, "slice.inbounds");
+  emitRuntimeCheck(ok,
+                   runtimeError(ctx.sliceErrorIntrinsic, "_top_slice_error", 4),
+                   {int64(ctx, node->getLine()), lower, upper, len}, "slice");
+}
+
+// ---------------------------------------------------------------------------
+// Deliverable 5: views (T2)
+// ---------------------------------------------------------------------------
+
+const SequenceOptFacts *CodeGenVisitor::optFacts() const {
+  return semanticAnalysis_ == nullptr ? nullptr
+                                      : semanticAnalysis_->getSequenceOptFacts();
+}
+
+void CodeGenVisitor::markOptimized(llvm::Instruction *inst,
+                                   const std::string &why) {
+  auto &ctx = *ctx_;
+  inst->setMetadata("sop.opt",
+                    llvm::MDNode::get(ctx.llvmContext,
+                                      {llvm::MDString::get(ctx.llvmContext, why)}));
+}
+
+const CodeGenVisitor::ViewSlots *CodeGenVisitor::viewOf(const ASTNode *node) {
+  if (optFacts() == nullptr) {
+    return nullptr;
+  }
+  const std::string *name = optFacts()->viewUse(node);
+  if (name == nullptr) {
+    return nullptr;
+  }
+  auto slots = viewSlots_.find(*name);
+  if (slots == viewSlots_.end()) {
+    throw InternalError("view '" + *name + "' is read before its slice");
+  }
+  return &slots->second;
+}
+
+/*
+ * t = P[L:U] with t a view. P, L and U are evaluated and checked exactly as
+ * for a slice, so a bad slice fails the same way. Then, instead of a new
+ * block and a copy, t's hidden slots receive the address of P's element L and
+ * the length U - L. P's owner outlives t (SequenceOptFacts), and sequences
+ * never change, so the span reads the same as a copy would.
+ */
+llvm::Value *CodeGenVisitor::generateViewSlice(ASTSeqSliceExpr *node,
+                                               const std::string &t) {
+  LOG_S(1) << "Generating a view for " << t << " = " << *node;
+  auto &ctx = *ctx_;
+  ctx.lValueGen = false;
+  llvm::Function *fn = ctx.irBuilder.GetInsertBlock()->getParent();
+
+  llvm::Value *seq = dispatch(node->getSeq());
+  llvm::Value *lower = node->hasLower() ? dispatch(node->getLower()) : nullptr;
+  llvm::Value *upper = node->hasUpper() ? dispatch(node->getUpper()) : nullptr;
+  if (seq == nullptr || (node->hasLower() && lower == nullptr) ||
+      (node->hasUpper() && upper == nullptr)) {
+    throw InternalError("failed to generate bitcode for a view's slice");
+  }
+  auto *block = seqBlock(seq, ctx);
+  auto *len = seqLength(block, ctx);
+  if (lower == nullptr) {
+    lower = int64(ctx, 0);
+  }
+  if (upper == nullptr) {
+    upper = len;
+  }
+  emitSliceCheck(node, lower, upper, len);
+
+  auto &slots = viewSlots_[t];
+  if (slots.base == nullptr) {
+    slots.base = entryAlloca(fn, t + ".view.base", ctx);
+    slots.len = entryAlloca(fn, t + ".view.len", ctx);
+  }
+  auto *first = ctx.irBuilder.CreatePtrToInt(elementAddress(block, lower, ctx),
+                                             i64Type(ctx), "view.first");
+  auto *store = ctx.irBuilder.CreateStore(first, slots.base);
+  markOptimized(store, "T2: view of the source span, no allocation or copy");
+  ctx.irBuilder.CreateStore(ctx.irBuilder.CreateSub(upper, lower, "view.count"),
+                            slots.len);
+  return store;
 }
 
 // ---------------------------------------------------------------------------
@@ -545,21 +664,33 @@ llvm::Value *CodeGenVisitor::generate(ASTForEachStmt *node) {
   auto &ctx = *ctx_;
   llvm::Function *fn = ctx.irBuilder.GetInsertBlock()->getParent();
 
-  llvm::Value *subject = dispatch(node->getSubject());
-  if (subject == nullptr) {
-    throw InternalError("failed to generate bitcode for the iterated sequence");
-  }
-  flushTemporaries();
-
   auto binder = ctx.namedValues.find(node->getBinder()->getName());
   if (binder == ctx.namedValues.end()) {
     throw InternalError("loop binder '" + node->getBinder()->getName() +
                         "' has no storage");
   }
-  auto *slot = ctx.irBuilder.CreateIntToPtr(subject, ptrType(ctx), "each.slot");
-  auto *seq = ctx.irBuilder.CreateLoad(i64Type(ctx), slot, "each.seq");
-  auto *block = seqBlock(seq, ctx);
-  auto *len = seqLength(block, ctx);
+
+  // Element k is word k + 1 of a block or, for a view (Deliverable 5, T2),
+  // word k of the viewed span.
+  llvm::Value *first = nullptr; // a view's span, or nullptr for a block
+  llvm::Value *block = nullptr;
+  llvm::Value *len = nullptr;
+  if (const ViewSlots *view = viewOf(node)) {
+    first = ctx.irBuilder.CreateIntToPtr(
+        ctx.irBuilder.CreateLoad(i64Type(ctx), view->base, "view.base"),
+        ptrType(ctx), "view.ptr");
+    len = ctx.irBuilder.CreateLoad(i64Type(ctx), view->len, "view.len");
+  } else {
+    llvm::Value *subject = dispatch(node->getSubject());
+    if (subject == nullptr) {
+      throw InternalError("failed to generate bitcode for the iterated sequence");
+    }
+    flushTemporaries();
+    auto *slot = ctx.irBuilder.CreateIntToPtr(subject, ptrType(ctx), "each.slot");
+    auto *seq = ctx.irBuilder.CreateLoad(i64Type(ctx), slot, "each.seq");
+    block = seqBlock(seq, ctx);
+    len = seqLength(block, ctx);
+  }
   auto *counter = entryAlloca(fn, "each.index", ctx);
   ctx.irBuilder.CreateStore(int64(ctx, 0), counter);
 
@@ -578,7 +709,15 @@ llvm::Value *CodeGenVisitor::generate(ASTForEachStmt *node) {
 
   ctx.irBuilder.SetInsertPoint(body);
   auto *element = ctx.irBuilder.CreateLoad(
-      i64Type(ctx), elementAddress(block, k, ctx), "each.elem");
+      i64Type(ctx),
+      first != nullptr
+          ? ctx.irBuilder.CreateInBoundsGEP(i64Type(ctx), first, {k},
+                                            "view.elem.addr")
+          : elementAddress(block, k, ctx),
+      "each.elem");
+  if (first != nullptr) {
+    markOptimized(element, "T2: view element, no copy");
+  }
   ctx.irBuilder.CreateStore(element, binder->second);
   if (dispatch(node->getBody()) == nullptr) {
     throw InternalError("failed to generate bitcode for the loop body");
@@ -659,6 +798,7 @@ void CodeGenVisitor::generateLambdaBodies() {
     auto *entry = llvm::BasicBlock::Create(ctx.llvmContext, "entry", fn);
     ctx.irBuilder.SetInsertPoint(entry);
     ctx.namedValues.clear();
+    viewSlots_.clear();
 
     auto arg = fn->arg_begin();
     if (!captures.empty()) {

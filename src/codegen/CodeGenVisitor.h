@@ -3,6 +3,7 @@
 #include "CodeGenContext.h"
 #include "llvm/IR/Value.h"
 
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -42,6 +43,7 @@ class ASTForRangeStmt;
 class ASTForEachStmt;
 class ASTLambdaExpr;
 class SemanticAnalysis;
+class SequenceOptFacts;
 class TopType;
 
 /*! \class CodeGenVisitor
@@ -158,6 +160,35 @@ private:
    *  type \p seqType: each owned element by its type, then the block. */
   llvm::Function *getOrCreateSeqDestroyFn(TopType *seqType,
                                           CodeGenContext &ctx);
+
+  /*! \brief Deliverable 5 (T2): the hidden base and length of each view
+   *  variable of the function being generated. Element k of a view is the
+   *  word at base + k; a view owns nothing and is never released. */
+  struct ViewSlots {
+    llvm::AllocaInst *base; ///< address of the view's first element, as i64
+    llvm::AllocaInst *len;
+  };
+  std::map<std::string, ViewSlots> viewSlots_;
+
+  /*! \brief Deliverable 5: the facts of `--opt=sop`, or nullptr. */
+  const SequenceOptFacts *optFacts() const;
+
+  /*! \brief Deliverable 5: tag \p inst with `!sop.opt` metadata naming the
+   *  transformation and the fact that justified it. */
+  void markOptimized(llvm::Instruction *inst, const std::string &why);
+
+  /*! \brief Deliverable 5 (T2): the view read by \p node (`#t`, `t[k]`,
+   *  `for (e : &t)`), or nullptr when \p node reads an ordinary sequence. */
+  const ViewSlots *viewOf(const ASTNode *node);
+
+  /*! \brief Deliverable 5 (T2): `t = P[L:U]` with t a view: evaluate and
+   *  check as a slice, then record P's address and the length, copying
+   *  nothing. */
+  llvm::Value *generateViewSlice(ASTSeqSliceExpr *slice, const std::string &t);
+
+  /*! \brief The check 0 <= L <= U <= len shared by slices and views. */
+  void emitSliceCheck(ASTSeqSliceExpr *node, llvm::Value *lower,
+                      llvm::Value *upper, llvm::Value *len);
 
   // The context is created fresh for each top-level generate() call.
   CodeGenContext *ctx_ = nullptr;
