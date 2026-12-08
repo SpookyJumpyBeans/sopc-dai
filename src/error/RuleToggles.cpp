@@ -57,6 +57,12 @@ const std::vector<std::string> &known() {
       "division-check",         // divide by zero / overflow is a runtime error
       "bounds-check",           // s[i] and s[l:u] outside s are runtime errors
       "range-step-check",       // a range loop with step 0 is a runtime error
+      // Deliverable 5: legality conditions of the sequence transformations
+      // (--opt=sop). Each switched off is a plausible wrong optimizer.
+      "opt-bound-place",        // T1: the access indexes the bound's sequence
+      "opt-binder-reads",       // T1: the binder is only read in the loop
+      "opt-owner-reads",        // T1/T2: the owner is only read meanwhile
+      "opt-view-uses",          // T2: the view is only read (#t, t[k], &t loop)
   };
   return ids;
 }

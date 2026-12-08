@@ -13,6 +13,7 @@ target_include_directories(topc_test_includes INTERFACE
     ${CMAKE_SOURCE_DIR}/src/frontend/iterators
     ${CMAKE_SOURCE_DIR}/src/semantic
     ${CMAKE_SOURCE_DIR}/src/semantic/ownership
+    ${CMAKE_SOURCE_DIR}/src/semantic/optfacts
     ${CMAKE_SOURCE_DIR}/src/semantic/symboltable
     ${CMAKE_SOURCE_DIR}/src/semantic/types
     ${CMAKE_SOURCE_DIR}/src/semantic/types/concrete

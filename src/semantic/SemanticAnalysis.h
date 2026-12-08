@@ -11,6 +11,8 @@
 #include "cfa/CallGraph.h" //call graph builder header
 #include <memory>
 
+class SequenceOptFacts;
+
 /*! \class SemanticAnalysis
  *  \brief Stores the results of semantic analysis passes.
  *
@@ -47,6 +49,21 @@ public:
   const MoveAnalysis::DestructionPlan *getDestructionPlan() const {
     return destructionPlan.get();
   }
+
+  /*! \brief Deliverable 5: the sequence optimization facts code generation
+   *  acts on (`topc --opt=sop`), or nullptr to generate as in Deliverable 4.
+   *  Not owned. */
+  void setSequenceOptFacts(const SequenceOptFacts *facts) {
+    sequenceOptFacts = facts;
+  }
+  const SequenceOptFacts *getSequenceOptFacts() const {
+    return sequenceOptFacts;
+  }
+
+private:
+  const SequenceOptFacts *sequenceOptFacts = nullptr;
+
+public:
 
   /*! \fn analyze
    *  \brief Perform semantic analysis on program AST.

@@ -32,11 +32,14 @@ target_sources(
                    ${CMAKE_CURRENT_SOURCE_DIR}/ownership/FunctionEffectSummaries.h
                    ${CMAKE_CURRENT_SOURCE_DIR}/ownership/FunctionEffectSummaries.cpp
                    ${CMAKE_CURRENT_SOURCE_DIR}/ownership/MoveAnalysis.h
-                   ${CMAKE_CURRENT_SOURCE_DIR}/ownership/MoveAnalysis.cpp)
+                   ${CMAKE_CURRENT_SOURCE_DIR}/ownership/MoveAnalysis.cpp
+                   ${CMAKE_CURRENT_SOURCE_DIR}/optfacts/SequenceOptFacts.h
+                   ${CMAKE_CURRENT_SOURCE_DIR}/optfacts/SequenceOptFacts.cpp)
 target_include_directories(
   semantic
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
           ${CMAKE_CURRENT_SOURCE_DIR}/ownership
+          ${CMAKE_CURRENT_SOURCE_DIR}/optfacts
           ${CMAKE_CURRENT_SOURCE_DIR}/symboltable
           ${CMAKE_CURRENT_SOURCE_DIR}/cfg
           ${CMAKE_CURRENT_SOURCE_DIR}/cfa
