@@ -235,7 +235,7 @@ TEST_CASE("SOP D5: R2.5 a view keeps the slice check and its own index check",
   REQUIRE_THAT(ir, ContainsSubstring("view.len"));
 }
 
-TEST_CASE("SOP D5: R2.6 a view is never released; its source once",
+TEST_CASE("SOP D5: R2.6 a view is never released, its source once",
           "[SOP][D5][T2]") {
   const std::string src = R"(main() { var s, t; s = [1, 2, 3];
     t = s[1:3]; return t[0]; })";
