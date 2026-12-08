@@ -22,7 +22,7 @@
 </head>
 <body>
 <h1>Proposal: Language-Informed Optimization of Sequence Accesses</h1>
-<p class="sub">Boyi Dai &middot; CS 4620 Deliverable 5 &middot; sopc-dai &middot; Integrated band, two transformations</p>
+<p class="sub">Boyi Dai &middot; CS 4620 Deliverable 5 &middot; sopc-dai &middot; Integrated band, two transformations &middot; revised after the 11/19 feedback</p>
 
 <h2>1. Goal and motivation</h2>
 <p>D4 checks every <code>S[i]</code> against <code>#S</code> and copies every slice. LLVM cannot remove either one. Sequences reach it as <code>i64</code>s, and any call in a loop body forces it to reload the length.
@@ -37,6 +37,9 @@ The default stays as in D4. <code>--popt</code> lists each transformation that w
 This is legal only when <code>B</code> never assigns <code>i</code> and never moves or frees <code>P</code>'s owner. Under those conditions, <code>0 &le; i &lt; #P</code> holds at every access.</p>
 <p><b>T2: read-only slice views.</b> For <code>t = P[L:U];</code> where <code>t</code> is only read afterwards (through <code>#t</code>, <code>t[k]</code>, or <code>for (e : &amp;t)</code>), no copy is made. Instead, <code>t</code> becomes a base and a length, and it is never released.
 This is legal only when <code>t</code> is never moved, returned or passed on, and <code>P</code>'s owner outlives <code>t</code>. The slice's bounds check stays.</p>
+<p><b>Revised after feedback (a view on one path, a copy on another):</b> this cannot happen, because the decision is made once per variable, not per path.
+T2 requires <code>t</code> to be assigned exactly once, by a top-level statement of the function, so the slice runs before every use on every path.
+A slice on only one path is already rejected by D3, because <code>t</code> would be owned on one path and not the other. Slices on both paths are two assignments, so <code>t</code> stays a copy on both.</p>
 <div class="two"><div>
 <pre>// transformed
 for (i : 0 .. #*s) { output i; a = a + (*s)[i]; }
