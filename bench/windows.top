@@ -1,0 +1,29 @@
+// T2: a sliding-window maximum. Each call takes a window of 8 as a slice and
+// sums it with a range loop over the window. Built by default every call
+// allocates and copies the window; under --opt=sop the window is a view (and
+// its loop is T1 as well), so the program allocates only its literal.
+win(p, k) {
+  var w, i, a;
+  w = (*p)[k : k + 8];
+  a = 0;
+  for (i : 0 .. #w) { a = a + w[i]; }
+  return a;
+}
+best(p) {
+  var k, b, x;
+  b = 0;
+  for (k : 0 .. #*p - 7) {
+    x = win(p, k);
+    if (x > b) { b = x; }
+  }
+  return b;
+}
+main(n) {
+  var s, r, total;
+  s = [3, 1, 4, 1, 5, 9, 2, 6, 5, 3, 5, 8, 9, 7, 9, 3, 2, 3, 8, 4, 6, 2, 6, 4,
+       3, 3, 8, 3, 2, 7, 9, 5, 0, 2, 8, 8, 4, 1, 9, 7, 1, 6, 9, 3, 9, 9, 3, 7];
+  total = 0;
+  for (r : 0 .. n) { total = total + best(&s) + r; }
+  output total;
+  return 0;
+}

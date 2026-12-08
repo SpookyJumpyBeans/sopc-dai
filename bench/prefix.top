@@ -1,0 +1,19 @@
+// T1 with no call in the loop: LLVM's own pipeline can already see that the
+// length does not change between the bound and the access, and may remove or
+// hoist the check itself. Expected: little or no difference between std and
+// sop; the point is that sop does no harm where LLVM already succeeds.
+sum(p) {
+  var i, a;
+  a = 0;
+  for (i : 0 .. #*p) { a = a + (*p)[i] * i; }
+  return a;
+}
+main(n) {
+  var s, r, t;
+  s = [5, 3, 8, 1, 9, 2, 7, 4, 6, 0, 5, 3, 8, 1, 9, 2, 7, 4, 6, 0, 5, 3, 8, 1,
+       9, 2, 7, 4, 6, 0, 5, 3, 8, 1, 9, 2, 7, 4, 6, 0, 5, 3, 8, 1, 9, 2, 7, 4];
+  t = 0;
+  for (r : 0 .. n) { t = t + sum(&s) + r; }
+  output t;
+  return 0;
+}
