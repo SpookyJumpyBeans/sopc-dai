@@ -202,6 +202,7 @@ OPTIONS:
   --asm                          - emit human-readable LLVM assembly language
   --constraint                   - include constraint/trace details
   --do                           - disable bitcode optimization
+  --opt=<none|std|sop>          - optimization level (sop: SOP sequence optimizations)
   --log=<logfile>                - log all messages to logfile (enables --verbose 3)
   -o <outputfile>                - write output to <outputfile>
   --output-dir=<directory>       - output directory for graph artifacts
@@ -209,6 +210,7 @@ OPTIONS:
   --pborrow                      - print borrow validity result
   --pcallgraph[=<dot|ascii>]     - print call graph result (default format: dot)
   --pcfg[=<dot|ascii>]           - print source CFG result (default format: dot)
+  --popt                         - print where the SOP sequence optimizations apply
   --pownership                   - print ownership analysis result
   --psource                      - print normalized source
   --psym                         - print symbols and scopes
@@ -240,6 +242,8 @@ Locals for function main : {
 ```
 
 Set `TOPDIR` to the repository root, or run `build.sh` from within the repository (it falls back to `git rev-parse --show-toplevel`).
+
+`--opt=sop` drops the bounds checks that a range loop proves and gives read-only slices no copy, using facts the ownership analyses establish; `--popt` shows each decision. See [docs/sop-optimization.md](docs/sop-optimization.md) and `demo5.top`.
 
 
 ## Working with topc
